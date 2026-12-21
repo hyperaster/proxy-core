@@ -12,6 +12,7 @@ interface GroupComposerModalProps {
   providers: ProviderItem[];
   nodes: NodeItem[];
   displayHost: string;
+  globalTestUrl: string;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
@@ -60,6 +61,7 @@ export function GroupComposerModal({
   providers,
   nodes,
   displayHost,
+  globalTestUrl,
   onClose,
   onSaved,
 }: GroupComposerModalProps) {
@@ -72,7 +74,6 @@ export function GroupComposerModal({
   const [useProviders, setUseProviders] = useState<string[]>([]);
   const [filterExpr, setFilterExpr] = useState('');
   const [excludeExpr, setExcludeExpr] = useState('');
-  const [testUrl, setTestUrl] = useState('https://www.gstatic.com/generate_204');
   const [interval, setIntervalVal] = useState('300');
   const [tolerance, setTolerance] = useState('50');
   const [listeners, setListeners] = useState<ListenerDraft[]>([]);
@@ -95,7 +96,6 @@ export function GroupComposerModal({
       setUseProviders(editingGroup.use || []);
       setFilterExpr(editingGroup.selection_mode === 'filter' ? editingGroup.filter || '' : '');
       setExcludeExpr(editingGroup.exclude_filter || '');
-      setTestUrl(editingGroup.url || 'https://www.gstatic.com/generate_204');
       setIntervalVal(String(editingGroup.interval || 300));
       setTolerance(String(editingGroup.tolerance || 50));
       setListeners(
@@ -118,7 +118,6 @@ export function GroupComposerModal({
       setUseProviders(providers.map(p => p.name));
       setFilterExpr('');
       setExcludeExpr('');
-      setTestUrl('https://www.gstatic.com/generate_204');
       setIntervalVal('300');
       setTolerance('50');
       setListeners([]);
@@ -241,7 +240,7 @@ export function GroupComposerModal({
         use: selectionMode === 'filter' ? useProviders : [],
         filter: selectionMode === 'filter' ? filterExpr.trim() : '',
         exclude_filter: selectionMode === 'filter' ? excludeExpr.trim() : '',
-        url: testUrl.trim() || 'https://www.gstatic.com/generate_204',
+        url: globalTestUrl || 'https://www.gstatic.com/generate_204',
         interval: Number(interval) || 300,
         tolerance: Number(tolerance) || 50,
         listeners: compiledListeners,
@@ -272,8 +271,8 @@ export function GroupComposerModal({
       onClose={onClose}
       size="lg"
       dismissOnBackdrop={false}
-      kicker={editingGroup ? 'GROUP COMPOSER // EDIT' : 'GROUP COMPOSER // CREATE'}
-      title={editingGroup ? `编辑策略组 · ${editingGroup.name}` : '新建策略组与代理端口'}
+      kicker={editingGroup ? 'GROUP CONFIG // EDIT' : 'GROUP CONFIG // CREATE'}
+      title={editingGroup ? `参数配置 · ${editingGroup.name}` : '新建策略组与代理端口'}
       footer={
         <div className="flex items-center justify-between gap-2 w-full flex-wrap">
           <span className="ef-mono text-[11px] text-[var(--text-3)]">
@@ -319,22 +318,26 @@ export function GroupComposerModal({
         </div>
 
         {groupType !== 'select' && (
-          <div className="ef-anim-fade grid grid-cols-1 md:grid-cols-3 gap-3 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
-            <Field label="TEST URL // 测速地址" value={testUrl} onChange={e => setTestUrl(e.target.value)} />
-            <Field
-              label="INTERVAL // 测速间隔（秒）"
-              type="number"
-              value={interval}
-              onChange={e => setIntervalVal(e.target.value)}
-            />
-            {groupType === 'url-test' && (
+          <div className="ef-anim-fade flex flex-col gap-2.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field
-                label="TOLERANCE // 容差（毫秒）"
+                label="INTERVAL // 测速间隔（秒）"
                 type="number"
-                value={tolerance}
-                onChange={e => setTolerance(e.target.value)}
+                value={interval}
+                onChange={e => setIntervalVal(e.target.value)}
               />
-            )}
+              {groupType === 'url-test' && (
+                <Field
+                  label="TOLERANCE // 容差（毫秒）"
+                  type="number"
+                  value={tolerance}
+                  onChange={e => setTolerance(e.target.value)}
+                />
+              )}
+            </div>
+            <div className="ef-mono text-[11px] text-[var(--text-3)]">
+              测速探测地址统一使用「核心设置」中的全局配置（当前：{globalTestUrl}）。
+            </div>
           </div>
         )}
 
@@ -349,7 +352,17 @@ export function GroupComposerModal({
             </div>
             <OptionGroup
               value={selectionMode}
-              onChange={v => setSelectionMode(v as 'manual' | 'filter')}
+              onChange={v => {
+                const next = v as 'manual' | 'filter';
+                if (next === 'manual' && selectedNodes.length === 0) {
+                  const seed =
+                    regexPreview.matched.length > 0
+                      ? regexPreview.matched.map(n => n.name)
+                      : (editingGroup?.runtime_nodes || []).map(n => n.name);
+                  if (seed.length > 0) setSelectedNodes(Array.from(new Set(seed)));
+                }
+                setSelectionMode(next);
+              }}
               options={[
                 { value: 'manual', label: '精确勾选节点' },
                 { value: 'filter', label: '订阅正则筛选' },

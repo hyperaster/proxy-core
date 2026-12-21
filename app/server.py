@@ -26,7 +26,9 @@ class ProxyHubHTTPServer(ThreadingHTTPServer):
 def _merge_runtime_groups(
     cfg_groups: list[dict[str, Any]],
     runtime_proxies: dict[str, Any],
+    provider_nodes_lookup: Optional[dict[str, dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
+    prov_lookup = provider_nodes_lookup or {}
     out: list[dict[str, Any]] = []
     for g in cfg_groups:
         rt = runtime_proxies.get(g["name"]) if isinstance(runtime_proxies, dict) else None
@@ -36,6 +38,8 @@ def _merge_runtime_groups(
             now_node = str(rt.get("now") or "")
             for node_name in rt.get("all") or []:
                 ninfo = runtime_proxies.get(node_name) if isinstance(runtime_proxies, dict) else None
+                if not isinstance(ninfo, dict):
+                    ninfo = prov_lookup.get(str(node_name))
                 delay = None
                 ntype = ""
                 if isinstance(ninfo, dict):
@@ -55,6 +59,23 @@ def _merge_runtime_groups(
         item["runtime_nodes"] = rt_nodes
         out.append(item)
     return out
+
+
+def _build_provider_nodes_lookup(supervisor: MihomoSupervisor) -> dict[str, dict[str, Any]]:
+    lookup: dict[str, dict[str, Any]] = {}
+    try:
+        raw = supervisor.get_providers()
+        provs = raw.get("providers") if isinstance(raw, dict) else {}
+        if isinstance(provs, dict):
+            for info in provs.values():
+                if not isinstance(info, dict):
+                    continue
+                for p in info.get("proxies") or []:
+                    if isinstance(p, dict) and p.get("name"):
+                        lookup[str(p["name"])] = p
+    except MihomoError:
+        pass
+    return lookup
 
 
 def _collect_all_nodes(
@@ -220,13 +241,24 @@ def create_server(
                 return None
             return user
 
-        def _try_reload(self) -> dict[str, Any]:
+        def _try_reload(self, rollback_on_fail: bool = True) -> dict[str, Any]:
             if not store.get_settings().get("auto_reload", True):
                 return {"reloaded": False, "reason": "auto_reload_disabled"}
+            if supervisor.get_version() is None:
+                return {"reloaded": False, "reason": "mihomo_offline"}
             try:
                 supervisor.reload_config()
                 return {"reloaded": True}
             except MihomoError as e:
+                if rollback_on_fail:
+                    backups = cfg_mgr.list_backups()
+                    if backups:
+                        try:
+                            cfg_mgr.restore_backup(backups[0]["name"])
+                            supervisor.reload_config()
+                        except Exception:
+                            pass
+                    raise ValueError(f"mihomo 校验拒绝该配置，已自动回滚原配置：{e}")
                 return {"reloaded": False, "error": str(e)}
 
         def _serve_static(self, req_path: str) -> None:
@@ -422,7 +454,8 @@ def create_server(
                         except MihomoError:
                             pass
                     cfg_groups = cfg_mgr.list_groups()
-                    groups = _merge_runtime_groups(cfg_groups, rt_proxies)
+                    prov_lookup = _build_provider_nodes_lookup(supervisor) if ver is not None else {}
+                    groups = _merge_runtime_groups(cfg_groups, rt_proxies, prov_lookup)
                     providers, nodes = _collect_all_nodes(cfg_mgr, supervisor)
                     listeners = cfg_mgr.list_listeners()
                     self._send_json(200, {
@@ -443,15 +476,19 @@ def create_server(
                 # 2. Groups CRUD + Switch + Delay
                 if path == "/api/groups" and method == "GET":
                     rt_proxies = {}
+                    prov_lookup = {}
                     try:
                         rt_proxies = (supervisor.get_proxies() or {}).get("proxies") or {}
+                        prov_lookup = _build_provider_nodes_lookup(supervisor)
                     except MihomoError:
                         pass
-                    self._send_json(200, {"groups": _merge_runtime_groups(cfg_mgr.list_groups(), rt_proxies)})
+                    self._send_json(200, {"groups": _merge_runtime_groups(cfg_mgr.list_groups(), rt_proxies, prov_lookup)})
                     return
 
                 if path == "/api/groups" and method == "POST":
                     body = self._read_json()
+                    if not body.get("url"):
+                        body["url"] = store.get_settings().get("test_url", "https://www.gstatic.com/generate_204")
                     p_map = supervisor.get_provider_node_map()
                     saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=None)
                     reload_res = self._try_reload()
@@ -465,6 +502,8 @@ def create_server(
                         gname = parts[0]
                         if method == "PUT":
                             body = self._read_json()
+                            if not body.get("url"):
+                                body["url"] = store.get_settings().get("test_url", "https://www.gstatic.com/generate_204")
                             p_map = supervisor.get_provider_node_map()
                             saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=gname)
                             reload_res = self._try_reload()
@@ -620,10 +659,14 @@ def create_server(
                     body = self._read_json()
                     ui_out = store.save_settings(body.get("ui") or {}) if "ui" in body else store.get_settings()
                     core_out = cfg_mgr.get_core_settings()
-                    reload_res: dict[str, Any] = {"reloaded": False}
+                    need_reload = False
+                    if isinstance(body.get("ui"), dict) and body["ui"].get("test_url"):
+                        if cfg_mgr.sync_group_test_urls(ui_out["test_url"]) > 0:
+                            need_reload = True
                     if isinstance(body.get("core"), dict):
                         core_out = cfg_mgr.update_core_settings(body["core"])
-                        reload_res = self._try_reload()
+                        need_reload = True
+                    reload_res: dict[str, Any] = self._try_reload() if need_reload else {"reloaded": False}
                     self._send_json(200, {"core": core_out, "ui": ui_out, "reload": reload_res})
                     return
 

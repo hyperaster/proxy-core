@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { ListenerItem, OverviewResponse, ProxyGroupItem } from '../../api/types';
 import { Button, HeroBanner, KpiCard, Panel, useDialog, useToast } from '../../components/endfield';
@@ -37,6 +37,7 @@ export function GroupsPage({
 
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const [testingGroup, setTestingGroup] = useState<string | null>(null);
+  const [localDelays, setLocalDelays] = useState<Record<string, number>>({});
   const [reloading, setReloading] = useState(false);
 
   const groups = overview?.groups || [];
@@ -45,10 +46,37 @@ export function GroupsPage({
   const displayHost =
     overview?.ui_settings?.display_host || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1');
 
+  const nodeDelayMap = useMemo(() => {
+    const m = new Map<string, number | null>();
+    for (const n of nodes) {
+      if (n.delay != null) m.set(n.name, n.delay);
+    }
+    return m;
+  }, [nodes]);
+
+  const resolveDelay = (name: string, rtDelay: number | null): number | null => {
+    if (Object.prototype.hasOwnProperty.call(localDelays, name)) return localDelays[name];
+    if (rtDelay != null) return rtDelay;
+    return nodeDelayMap.get(name) ?? null;
+  };
+
   const copyText = async (text: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(text);
-      toast(`已复制 ${label}：${text}`);
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        toast(`已复制 ${label}：${text}`);
+        return;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      toast(ok ? `已复制 ${label}：${text}` : text);
     } catch {
       toast(text);
     }
@@ -67,7 +95,17 @@ export function GroupsPage({
   const handleTestDelay = async (g: ProxyGroupItem) => {
     setTestingGroup(g.name);
     try {
-      await proxyApi.testGroupDelay(g.name);
+      const res = await proxyApi.testGroupDelay(g.name);
+      const returned = res?.delays && typeof res.delays === 'object' ? res.delays : {};
+      // Mark tested group nodes: returned nodes get their ms delay, missing ones timed out (0)
+      const patch: Record<string, number> = {};
+      for (const n of g.runtime_nodes || []) {
+        patch[n.name] = typeof returned[n.name] === 'number' ? returned[n.name] : 0;
+      }
+      for (const [k, v] of Object.entries(returned)) {
+        if (typeof v === 'number') patch[k] = v;
+      }
+      setLocalDelays(prev => ({ ...prev, ...patch }));
       await onRefresh();
       toast(`策略组「${g.name}」延迟测试完成`);
     } catch (e) {
@@ -184,7 +222,8 @@ export function GroupsPage({
             {groups.map((g, idx) => {
               const isExpanded = expandedGroup === g.name;
               const nodeList = g.runtime_nodes || [];
-              const activeDelay = nodeList.find(n => n.name === g.now)?.delay;
+              const activeNode = nodeList.find(n => n.name === g.now);
+              const activeDelay = g.now ? resolveDelay(g.now, activeNode?.delay ?? null) : null;
               return (
                 <article
                   key={g.name}
@@ -233,7 +272,7 @@ export function GroupsPage({
                         {testingGroup === g.name ? '测速中' : '测速'}
                       </Button>
                       <Button size="sm" variant="accent" onClick={() => onEditGroup(g)}>
-                        编排 / 端口
+                        参数配置
                       </Button>
                       <Button size="sm" variant="danger" onClick={() => void handleDeleteGroup(g)}>
                         删除
@@ -247,17 +286,10 @@ export function GroupsPage({
                       <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
                         BOUND PROXIES // 专属代理地址 ({g.listeners.length})
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => onEditGroup(g)}
-                        className="ef-pressable ef-mono text-[11px] font-bold text-[var(--accent-ui)] bg-transparent border-0 cursor-pointer hover:underline"
-                      >
-                        + 配置端口
-                      </button>
                     </div>
                     {g.listeners.length === 0 ? (
                       <div className="text-[12px] text-[var(--text-3)]">
-                        未绑定独立端口，点击「编排 / 端口」可为该群组分配 SOCKS5 或 HTTP 端口。
+                        未绑定独立端口，可在右上角「参数配置」中为该群组分配 SOCKS5 或 HTTP 端口。
                       </div>
                     ) : (
                       <div className="flex flex-col gap-1.5">
@@ -315,6 +347,7 @@ export function GroupsPage({
                         {(isExpanded ? nodeList : nodeList.slice(0, 6)).map(n => {
                           const isActive = n.name === g.now;
                           const canSwitch = g.type === 'select' && overview?.mihomo_online;
+                          const delayVal = resolveDelay(n.name, n.delay);
                           return (
                             <button
                               key={n.name}
@@ -333,18 +366,18 @@ export function GroupsPage({
                               </span>
                               <span
                                 className={`ef-mono text-[10.5px] shrink-0 font-bold ${
-                                  n.delay == null
+                                  delayVal == null
                                     ? 'text-[var(--text-3)]'
-                                    : n.delay === 0
+                                    : delayVal === 0
                                       ? 'text-[var(--danger)]'
-                                      : n.delay < 150
+                                      : delayVal < 150
                                         ? 'text-[var(--ok)]'
-                                        : n.delay < 400
+                                        : delayVal < 400
                                           ? 'text-[var(--warn)]'
                                           : 'text-[var(--danger)]'
                                 }`}
                               >
-                                {n.delay == null ? '--' : n.delay === 0 ? 'TIMEOUT' : `${n.delay}ms`}
+                                {delayVal == null ? '--' : delayVal === 0 ? 'TIMEOUT' : `${delayVal}ms`}
                               </span>
                             </button>
                           );

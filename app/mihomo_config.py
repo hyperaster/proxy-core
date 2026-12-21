@@ -400,7 +400,16 @@ class MihomoConfigManager:
             if original_name and original_name != name:
                 if name in providers:
                     raise ValueError(f"订阅「{name}」已存在")
-                providers.pop(original_name, None)
+                old_item = providers.pop(original_name, None)
+                # Preserve existing provider cache file when renaming so mihomo does not lose nodes
+                if isinstance(old_item, dict):
+                    old_rel = str(old_item.get("path") or f"./providers/{original_name}.yaml").strip()
+                    old_fp = old_rel if os.path.isabs(old_rel) else os.path.normpath(os.path.join(self.mihomo_dir, old_rel))
+                    new_fp = path if os.path.isabs(path) else os.path.normpath(os.path.join(self.mihomo_dir, path))
+                    if os.path.isfile(old_fp) and not os.path.isfile(new_fp):
+                        os.makedirs(os.path.dirname(new_fp), exist_ok=True)
+                        with open(old_fp, "rb") as src, open(new_fp, "wb") as dst:
+                            dst.write(src.read())
                 # Update group `use` references
                 for g in cfg.get("proxy-groups") or []:
                     if isinstance(g, dict) and isinstance(g.get("use"), list):
@@ -445,6 +454,9 @@ class MihomoConfigManager:
                     g["use"] = [u for u in g["use"] if u != name]
                     if not g["use"]:
                         g.pop("use", None)
+                        # Clear provider filters so fallback DIRECT is never filtered out to 0 nodes
+                        g.pop("filter", None)
+                        g.pop("exclude-filter", None)
                         if not g.get("proxies"):
                             g["proxies"] = ["DIRECT"]
             self.save_dict(cfg)
@@ -708,15 +720,63 @@ class MihomoConfigManager:
                     return g
             return {"name": name}
 
+    def sync_group_test_urls(self, test_url: str) -> int:
+        """Update url on all url-test / fallback / load-balance groups to match global test_url."""
+        url = str(test_url or "").strip()
+        if not url:
+            return 0
+        with self._lock:
+            cfg = self.load()
+            changed = 0
+            for g in cfg.get("proxy-groups") or []:
+                if isinstance(g, dict) and g.get("type") in ("url-test", "fallback", "load-balance"):
+                    if g.get("url") != url:
+                        g["url"] = url
+                        changed += 1
+            if changed:
+                self.save_dict(cfg)
+            return changed
+
     def delete_group(self, name: str, remove_listeners: bool = True) -> None:
         with self._lock:
             cfg = self.load()
             groups = cfg.get("proxy-groups") or []
             if not any(isinstance(g, dict) and str(g.get("name") or "") == name for g in groups):
                 raise ValueError("策略组不存在")
-            cfg["proxy-groups"] = [
+            remaining_groups = [
                 g for g in groups if not (isinstance(g, dict) and str(g.get("name") or "") == name)
             ]
+            # Pick a safe fallback target for any rule or parent group referencing the deleted group
+            fallback_target = (
+                str(remaining_groups[0]["name"])
+                if remaining_groups and isinstance(remaining_groups[0], dict) and remaining_groups[0].get("name")
+                else "DIRECT"
+            )
+            # Clean references in other proxy-groups
+            for g in remaining_groups:
+                if isinstance(g, dict) and isinstance(g.get("proxies"), list):
+                    g["proxies"] = [p for p in g["proxies"] if p != name]
+                    if not g["proxies"] and not g.get("use"):
+                        g["proxies"] = ["DIRECT"]
+            # Rewrite rules referencing the deleted group so mihomo never crashes with "Proxy not found"
+            rules = cfg.get("rules")
+            if isinstance(rules, list):
+                new_rules = []
+                for r in rules:
+                    if isinstance(r, str):
+                        parts = r.split(",")
+                        if len(parts) >= 2 and parts[-1].strip() == name:
+                            parts[-1] = fallback_target
+                            new_rules.append(",".join(parts))
+                            continue
+                        if len(parts) >= 3 and parts[-2].strip() == name:
+                            parts[-2] = fallback_target
+                            new_rules.append(",".join(parts))
+                            continue
+                    new_rules.append(r)
+                cfg["rules"] = new_rules
+
+            cfg["proxy-groups"] = remaining_groups
             if remove_listeners and isinstance(cfg.get("listeners"), list):
                 cfg["listeners"] = [
                     li for li in cfg["listeners"]

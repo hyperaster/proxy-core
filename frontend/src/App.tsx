@@ -32,9 +32,9 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 const SYS_META = [
-  { label: 'ENGINE', value: 'PYTHON 3.12' },
+  { label: 'ENGINE', value: 'MIHOMO + PYTHON' },
   { label: 'UI', value: 'REACT 19' },
-  { label: 'STREAM', value: 'MIHOMO KERNEL' },
+  { label: 'STREAM', value: 'NONE' },
 ];
 
 function ProxyHubWorkspace({
@@ -183,6 +183,7 @@ function ProxyHubWorkspace({
         providers={overview?.providers || []}
         nodes={overview?.nodes || []}
         displayHost={overview?.ui_settings?.display_host || ''}
+        globalTestUrl={overview?.ui_settings?.test_url || 'https://www.gstatic.com/generate_204'}
         onClose={() => setComposerOpen(false)}
         onSaved={loadOverview}
       />
