@@ -1,0 +1,261 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { proxyApi } from '../../api/client';
+import type { ConnectionItem, LogLine } from '../../api/types';
+import { Button, HeroBanner, KpiCard, OptionGroup, Panel, useDialog, useToast } from '../../components/endfield';
+
+interface TrafficPageProps {
+  active: boolean;
+  mihomoOnline: boolean;
+}
+
+function fmtSpeed(bps: number): string {
+  if (!bps || bps <= 0) return '0 B/s';
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  let i = 0;
+  let v = bps;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function fmtSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = bytes;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+}
+
+export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
+  const { toast } = useToast();
+  const { confirm } = useDialog();
+
+  const [up, setUp] = useState(0);
+  const [down, setDown] = useState(0);
+  const [upTotal, setUpTotal] = useState(0);
+  const [downTotal, setDownTotal] = useState(0);
+  const [connections, setConnections] = useState<ConnectionItem[]>([]);
+  const [logs, setLogs] = useState<LogLine[]>([]);
+  const [connSearch, setConnSearch] = useState('');
+  const [logLevel, setLogLevel] = useState('ALL');
+
+  const poll = useCallback(async () => {
+    try {
+      const [tr, lg] = await Promise.all([proxyApi.traffic(), proxyApi.logs(200)]);
+      setUp(tr.up || 0);
+      setDown(tr.down || 0);
+      setUpTotal(tr.upload_total || 0);
+      setDownTotal(tr.download_total || 0);
+      setConnections(tr.connections || []);
+      setLogs(lg.logs || []);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    void poll();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void poll();
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [active, poll]);
+
+  const filteredConns = useMemo(() => {
+    const q = connSearch.trim().toLowerCase();
+    return connections
+      .filter(c => {
+        if (!q) return true;
+        const target = `${c.metadata?.host || ''} ${c.metadata?.destinationIP || ''} ${c.chains?.join(' ') || ''} ${c.rule || ''} ${c.metadata?.sourceIP || ''}`.toLowerCase();
+        return target.includes(q);
+      })
+      .slice(0, 120);
+  }, [connections, connSearch]);
+
+  const filteredLogs = useMemo(() => {
+    if (logLevel === 'ALL') return logs;
+    return logs.filter(l => l.level === logLevel);
+  }, [logs, logLevel]);
+
+  const handleCloseAll = async () => {
+    const ok = await confirm({
+      title: '断开全部活跃连接',
+      message: '将立即关闭 mihomo 当前所有代理会话，确认继续？',
+      confirmLabel: '全部断开',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await proxyApi.closeAllConnections();
+      toast('已断开全部活跃连接');
+      await poll();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCloseOne = async (id: string) => {
+    try {
+      await proxyApi.closeConnection(id);
+      await poll();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await proxyApi.clearLogs();
+      setLogs([]);
+      toast('已清空内存日志缓冲');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      <HeroBanner
+        kicker="PROXY HUB // LIVE TELEMETRY & LOGS"
+        title="TRAFFIC // 连接与流量监控"
+        desc="实时观测 mihomo 上下行速率、活跃会话链路与内核运行日志。"
+        actions={
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button onClick={() => void poll()}>立即刷新</Button>
+            <Button variant="danger" onClick={() => void handleCloseAll()} disabled={!mihomoOnline || connections.length === 0}>
+              断开全部连接
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <KpiCard label="DOWNLINK // 实时下行" value={fmtSpeed(down)} sub={`累计 ${fmtSize(downTotal)}`} accentGreen={false} />
+        <KpiCard label="UPLINK // 实时上行" value={fmtSpeed(up)} sub={`累计 ${fmtSize(upTotal)}`} accentGreen={true} />
+        <KpiCard label="ACTIVE // 活跃连接" value={connections.length} sub="当前并发隧道" accentGreen={false} />
+        <KpiCard label="LOGS // 日志缓冲" value={logs.length} sub="内核实时输出" accentGreen={true} />
+      </div>
+
+      <Panel idx="01" title="CONNECTIONS // 活跃连接列表" tag={`${filteredConns.length} / ${connections.length}`}>
+        <div className="flex flex-col gap-3">
+          <div className="relative max-w-[380px]">
+            <input
+              className="ef-input w-full pr-8"
+              value={connSearch}
+              onChange={e => setConnSearch(e.target.value)}
+              placeholder="按目标域名、IP、链路或规则筛选"
+            />
+            {connSearch && (
+              <button
+                type="button"
+                onClick={() => setConnSearch('')}
+                aria-label="清空搜索"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] px-1 cursor-pointer bg-transparent border-0"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          {filteredConns.length === 0 ? (
+            <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
+              {connections.length === 0 ? '当前无活跃连接。' : '当前筛选无匹配连接。'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-[var(--border)]">
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr className="bg-[var(--surface-2)] border-b border-[var(--border)] text-left ef-mono text-[11px] text-[var(--text-3)]">
+                    <th className="py-2 px-3">目标主机</th>
+                    <th className="py-2 px-3">策略链路</th>
+                    <th className="py-2 px-3">来源 / 协议</th>
+                    <th className="py-2 px-3">上行 / 下行</th>
+                    <th className="py-2 px-3 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredConns.map(c => {
+                    const host = c.metadata?.host || c.metadata?.destinationIP || '-';
+                    const port = c.metadata?.destinationPort ? `:${c.metadata.destinationPort}` : '';
+                    return (
+                      <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]/60">
+                        <td className="py-2 px-3 ef-mono font-bold text-[var(--text)] max-w-[260px] truncate">
+                          {host}
+                          {port}
+                        </td>
+                        <td className="py-2 px-3 text-[var(--text-2)] max-w-[240px] truncate">
+                          {(c.chains || []).slice().reverse().join(' → ')}
+                        </td>
+                        <td className="py-2 px-3 ef-mono text-[var(--text-3)]">
+                          {c.metadata?.sourceIP || '-'} · {(c.metadata?.network || '').toUpperCase()} {c.metadata?.type || ''}
+                        </td>
+                        <td className="py-2 px-3 ef-mono text-[var(--text-2)] whitespace-nowrap">
+                          ↑ {fmtSize(c.upload)} / ↓ {fmtSize(c.download)}
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <Button size="sm" variant="danger" onClick={() => void handleCloseOne(c.id)}>
+                            断开
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel idx="02" title="KERNEL LOGS // mihomo 运行日志" tag={`${filteredLogs.length} LINES`}>
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <OptionGroup
+              value={logLevel}
+              onChange={setLogLevel}
+              options={[
+                { value: 'ALL', label: '全部级别' },
+                { value: 'info', label: 'INFO' },
+                { value: 'warning', label: 'WARN' },
+                { value: 'error', label: 'ERROR' },
+              ]}
+            />
+            <Button size="sm" onClick={() => void handleClearLogs()}>
+              清空日志
+            </Button>
+          </div>
+          <div className="p-3 border border-[var(--border-strong)] bg-[var(--surface)] ef-mono text-[11.5px] leading-relaxed max-h-[340px] overflow-y-auto flex flex-col gap-1">
+            {filteredLogs.length === 0 ? (
+              <div className="text-[var(--text-3)] py-4 text-center">暂无日志记录。</div>
+            ) : (
+              filteredLogs
+                .slice()
+                .reverse()
+                .map((l, idx) => (
+                  <div key={`${l.time}-${idx}`} className="break-all">
+                    <span className="text-[var(--text-3)] mr-2">[{l.time}]</span>
+                    <span
+                      className={
+                        l.level === 'error'
+                          ? 'text-[var(--err)]'
+                          : l.level === 'warning'
+                            ? 'text-[var(--warn)]'
+                            : 'text-[var(--text-2)]'
+                      }
+                    >
+                      {l.payload}
+                    </span>
+                  </div>
+                ))
+            )}
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+}

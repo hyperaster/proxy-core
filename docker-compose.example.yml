@@ -1,0 +1,14 @@
+services:
+  proxy-core:
+    image: hyperastra/proxy-core:latest
+    container_name: proxy-core
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - TZ=Asia/Shanghai
+      - PX_PORT=11030
+      - PX_DATA_DIR=/data
+      - PX_MIHOMO_DIR=/mihomo
+    volumes:
+      - ./data:/data
+      - ./mihomo:/mihomo

@@ -1,0 +1,679 @@
+import { useEffect, useMemo, useState } from 'react';
+import { proxyApi } from '../../api/client';
+import type { ListenerItem, NodeItem, ProviderItem, ProxyGroupItem } from '../../api/types';
+import { Button, Field, Modal, OptionGroup, Switch, useToast } from '../../components/endfield';
+
+interface GroupComposerModalProps {
+  open: boolean;
+  editingGroup: ProxyGroupItem | null;
+  initialSelectedNodes?: string[];
+  allGroups: ProxyGroupItem[];
+  allListeners: ListenerItem[];
+  providers: ProviderItem[];
+  nodes: NodeItem[];
+  displayHost: string;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}
+
+interface ListenerDraft {
+  id: string;
+  name: string;
+  type: 'socks' | 'http' | 'mixed';
+  port: string;
+  listen: string;
+  udp: boolean;
+  authUser: string;
+  authPass: string;
+}
+
+const REGION_HINTS = ['香港', '日本', '美国', '新加坡', '台湾', '韩国'];
+
+function suggestNextPort(
+  type: 'socks' | 'http' | 'mixed',
+  allListeners: ListenerItem[],
+  drafts: ListenerDraft[],
+): number {
+  const used = new Set<number>();
+  allListeners.forEach(l => used.add(l.port));
+  drafts.forEach(d => {
+    const p = Number(d.port);
+    if (p > 0) used.add(p);
+  });
+  let base = type === 'socks' ? 1081 : type === 'http' ? 1181 : 7891;
+  while (used.has(base) && base < 65535) base += 1;
+  return base;
+}
+
+function formatProxyUrl(type: 'socks' | 'http' | 'mixed', host: string, port: string, user?: string, pass?: string): string {
+  const scheme = type === 'socks' ? 'socks5' : 'http';
+  const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass || '')}@` : '';
+  return `${scheme}://${auth}${host}:${port || '?'}`;
+}
+
+export function GroupComposerModal({
+  open,
+  editingGroup,
+  initialSelectedNodes,
+  allGroups,
+  allListeners,
+  providers,
+  nodes,
+  displayHost,
+  onClose,
+  onSaved,
+}: GroupComposerModalProps) {
+  const { toast } = useToast();
+
+  const [name, setName] = useState('');
+  const [groupType, setGroupType] = useState<'select' | 'url-test' | 'fallback' | 'load-balance'>('select');
+  const [selectionMode, setSelectionMode] = useState<'manual' | 'filter'>('manual');
+  const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
+  const [useProviders, setUseProviders] = useState<string[]>([]);
+  const [filterExpr, setFilterExpr] = useState('');
+  const [excludeExpr, setExcludeExpr] = useState('');
+  const [testUrl, setTestUrl] = useState('https://www.gstatic.com/generate_204');
+  const [interval, setIntervalVal] = useState('300');
+  const [tolerance, setTolerance] = useState('50');
+  const [listeners, setListeners] = useState<ListenerDraft[]>([]);
+
+  const [nodeSearch, setNodeSearch] = useState('');
+  const [providerFilter, setProviderFilter] = useState('ALL');
+  const [saving, setSaving] = useState(false);
+
+  const effectiveHost = displayHost || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1');
+
+  useEffect(() => {
+    if (!open) return;
+    setNodeSearch('');
+    setProviderFilter('ALL');
+    if (editingGroup) {
+      setName(editingGroup.name);
+      setGroupType(editingGroup.type);
+      setSelectionMode(editingGroup.selection_mode);
+      setSelectedNodes(editingGroup.selected_nodes || []);
+      setUseProviders(editingGroup.use || []);
+      setFilterExpr(editingGroup.selection_mode === 'filter' ? editingGroup.filter || '' : '');
+      setExcludeExpr(editingGroup.exclude_filter || '');
+      setTestUrl(editingGroup.url || 'https://www.gstatic.com/generate_204');
+      setIntervalVal(String(editingGroup.interval || 300));
+      setTolerance(String(editingGroup.tolerance || 50));
+      setListeners(
+        (editingGroup.listeners || []).map((li, idx) => ({
+          id: `li-${idx}-${li.port}`,
+          name: li.name,
+          type: li.type,
+          port: String(li.port),
+          listen: li.listen || '0.0.0.0',
+          udp: li.udp ?? true,
+          authUser: li.users?.[0]?.username || '',
+          authPass: li.users?.[0]?.password || '',
+        })),
+      );
+    } else {
+      setName('');
+      setGroupType('select');
+      setSelectionMode('manual');
+      setSelectedNodes(initialSelectedNodes && initialSelectedNodes.length > 0 ? [...initialSelectedNodes] : []);
+      setUseProviders(providers.map(p => p.name));
+      setFilterExpr('');
+      setExcludeExpr('');
+      setTestUrl('https://www.gstatic.com/generate_204');
+      setIntervalVal('300');
+      setTolerance('50');
+      setListeners([]);
+    }
+  }, [open, editingGroup, initialSelectedNodes, providers]);
+
+  const selectableNodes = useMemo(() => {
+    const q = nodeSearch.trim().toLowerCase();
+    return nodes.filter(n => {
+      if (providerFilter !== 'ALL' && n.provider !== providerFilter) return false;
+      if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [nodes, nodeSearch, providerFilter]);
+
+  const otherGroups = useMemo(
+    () => allGroups.map(g => g.name).filter(gn => gn !== (editingGroup?.name ?? '')),
+    [allGroups, editingGroup],
+  );
+
+  const regexPreview = useMemo(() => {
+    if (selectionMode !== 'filter') return { matched: [] as NodeItem[], error: '' };
+    let incRe: RegExp | null = null;
+    let excRe: RegExp | null = null;
+    try {
+      if (filterExpr.trim()) incRe = new RegExp(filterExpr.trim(), 'i');
+      if (excludeExpr.trim()) excRe = new RegExp(excludeExpr.trim(), 'i');
+    } catch (e) {
+      return { matched: [] as NodeItem[], error: e instanceof Error ? e.message : String(e) };
+    }
+    const provSet = new Set(useProviders);
+    const matched = nodes.filter(n => {
+      if (provSet.size > 0 && !provSet.has(n.provider)) return false;
+      if (incRe && !incRe.test(n.name)) return false;
+      if (excRe && excRe.test(n.name)) return false;
+      return true;
+    });
+    return { matched, error: '' };
+  }, [selectionMode, filterExpr, excludeExpr, useProviders, nodes]);
+
+  const toggleNode = (nodeName: string) => {
+    setSelectedNodes(prev => (prev.includes(nodeName) ? prev.filter(x => x !== nodeName) : [...prev, nodeName]));
+  };
+
+  const toggleUseProvider = (pname: string) => {
+    setUseProviders(prev => (prev.includes(pname) ? prev.filter(x => x !== pname) : [...prev, pname]));
+  };
+
+  const addListenerDraft = (ltype: 'socks' | 'http' | 'mixed') => {
+    const otherListeners = allListeners.filter(l => l.proxy !== (editingGroup?.name ?? ''));
+    const nextPort = suggestNextPort(ltype, otherListeners, listeners);
+    const groupSlug = name.trim() || 'group';
+    setListeners(prev => [
+      ...prev,
+      {
+        id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `${ltype}-${groupSlug}-${nextPort}`,
+        type: ltype,
+        port: String(nextPort),
+        listen: '0.0.0.0',
+        udp: true,
+        authUser: '',
+        authPass: '',
+      },
+    ]);
+  };
+
+  const updateListenerDraft = (id: string, patch: Partial<ListenerDraft>) => {
+    setListeners(prev => prev.map(item => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const removeListenerDraft = (id: string) => {
+    setListeners(prev => prev.filter(item => item.id !== id));
+  };
+
+  const handleSubmit = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      toast('请输入策略组名称');
+      return;
+    }
+    if (selectionMode === 'manual' && selectedNodes.length === 0) {
+      toast('请至少勾选一个节点');
+      return;
+    }
+    if (selectionMode === 'filter' && useProviders.length === 0) {
+      toast('请至少选择一个订阅源');
+      return;
+    }
+    if (selectionMode === 'filter' && regexPreview.error) {
+      toast(`正则语法错误：${regexPreview.error}`);
+      return;
+    }
+
+    const compiledListeners: ListenerItem[] = [];
+    for (const d of listeners) {
+      const portNum = Number(d.port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        toast(`代理端口无效：${d.port}`);
+        return;
+      }
+      compiledListeners.push({
+        name: d.name.trim() || `${d.type}-${trimmedName}-${portNum}`,
+        type: d.type,
+        port: portNum,
+        listen: d.listen.trim() || '0.0.0.0',
+        proxy: trimmedName,
+        udp: d.udp,
+        users: d.authUser.trim() ? [{ username: d.authUser.trim(), password: d.authPass }] : [],
+      });
+    }
+
+    setSaving(true);
+    try {
+      const payload: Partial<ProxyGroupItem> = {
+        name: trimmedName,
+        type: groupType,
+        selection_mode: selectionMode,
+        selected_nodes: selectionMode === 'manual' ? selectedNodes : [],
+        use: selectionMode === 'filter' ? useProviders : [],
+        filter: selectionMode === 'filter' ? filterExpr.trim() : '',
+        exclude_filter: selectionMode === 'filter' ? excludeExpr.trim() : '',
+        url: testUrl.trim() || 'https://www.gstatic.com/generate_204',
+        interval: Number(interval) || 300,
+        tolerance: Number(tolerance) || 50,
+        listeners: compiledListeners,
+      };
+      const res = editingGroup
+        ? await proxyApi.updateGroup(editingGroup.name, payload)
+        : await proxyApi.createGroup(payload);
+
+      if (res.reload?.reloaded) {
+        toast(editingGroup ? '策略组与代理端口已保存并热重载生效' : '新策略组与代理端口已创建并生效');
+      } else if (res.reload?.error) {
+        toast(`配置已写入，但热重载未完成：${res.reload.error}`);
+      } else {
+        toast('配置已写入 config.yaml');
+      }
+      await onSaved();
+      onClose();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      size="lg"
+      dismissOnBackdrop={false}
+      kicker={editingGroup ? 'GROUP COMPOSER // EDIT' : 'GROUP COMPOSER // CREATE'}
+      title={editingGroup ? `编辑策略组 · ${editingGroup.name}` : '新建策略组与代理端口'}
+      footer={
+        <div className="flex items-center justify-between gap-2 w-full flex-wrap">
+          <span className="ef-mono text-[11px] text-[var(--text-3)]">
+            {selectionMode === 'manual'
+              ? `已选节点 ${selectedNodes.length} 个`
+              : `匹配节点 ${regexPreview.matched.length} 个`}{' '}
+            · 绑定端口 {listeners.length} 个
+          </span>
+          <div className="flex items-center gap-2">
+            <Button onClick={onClose} disabled={saving}>
+              取消
+            </Button>
+            <Button variant="accent" onClick={() => void handleSubmit()} disabled={saving}>
+              {saving ? '保存并热重载...' : '保存并应用 // APPLY'}
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-5">
+        {/* 1. Basic Info */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Field
+            label="GROUP NAME // 策略组名称"
+            value={name}
+            onChange={e => setName(e.target.value)}
+            hint="用于在规则与多端口入站中引用该策略组。"
+            required
+          />
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12.5px] font-bold text-[var(--text)]">STRATEGY // 调度策略</label>
+            <OptionGroup
+              value={groupType}
+              onChange={v => setGroupType(v as typeof groupType)}
+              options={[
+                { value: 'select', label: '手动选择' },
+                { value: 'url-test', label: '自动测速' },
+                { value: 'fallback', label: '故障转移' },
+                { value: 'load-balance', label: '负载均衡' },
+              ]}
+            />
+          </div>
+        </div>
+
+        {groupType !== 'select' && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
+            <Field
+              label="TEST URL // 测速地址"
+              value={testUrl}
+              onChange={e => setTestUrl(e.target.value)}
+            />
+            <Field
+              label="INTERVAL // 测速间隔（秒）"
+              type="number"
+              value={interval}
+              onChange={e => setIntervalVal(e.target.value)}
+            />
+            {groupType === 'url-test' && (
+              <Field
+                label="TOLERANCE // 容差（毫秒）"
+                type="number"
+                value={tolerance}
+                onChange={e => setTolerance(e.target.value)}
+              />
+            )}
+          </div>
+        )}
+
+        {/* 2. Node Selection */}
+        <div className="border border-[var(--border-strong)] bg-[var(--surface-2)]">
+          <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="ef-mono text-[11px] font-extrabold px-1.5 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-fg)]">
+                01
+              </span>
+              <span className="text-[13.5px] font-extrabold text-[var(--text)]">NODES // 节点编排</span>
+            </div>
+            <OptionGroup
+              value={selectionMode}
+              onChange={v => setSelectionMode(v as 'manual' | 'filter')}
+              options={[
+                { value: 'manual', label: '精确勾选节点' },
+                { value: 'filter', label: '订阅正则筛选' },
+              ]}
+            />
+          </div>
+
+          {selectionMode === 'manual' ? (
+            <div className="p-3.5 flex flex-col gap-3">
+              {/* Search + Region quick filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[200px]">
+                  <input
+                    className="ef-input w-full pr-8"
+                    value={nodeSearch}
+                    onChange={e => setNodeSearch(e.target.value)}
+                    placeholder="按节点名称或协议搜索"
+                  />
+                  {nodeSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setNodeSearch('')}
+                      aria-label="清空搜索"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] px-1 cursor-pointer bg-transparent border-0"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                {providers.length > 1 && (
+                  <OptionGroup
+                    value={providerFilter}
+                    onChange={setProviderFilter}
+                    options={[
+                      { value: 'ALL', label: '全部订阅' },
+                      ...providers.map(p => ({ value: p.name, label: p.name })),
+                    ]}
+                  />
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {REGION_HINTS.map(r => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setNodeSearch(prev => (prev === r ? '' : r))}
+                      className={`px-2 py-0.5 text-[11.5px] font-bold border cursor-pointer transition-colors ${
+                        nodeSearch === r
+                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
+                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const names = selectableNodes.map(n => n.name);
+                      setSelectedNodes(prev => Array.from(new Set([...prev, ...names])));
+                    }}
+                  >
+                    全选当前结果 ({selectableNodes.length})
+                  </Button>
+                  <Button size="sm" onClick={() => setSelectedNodes([])}>
+                    清空已选
+                  </Button>
+                </div>
+              </div>
+
+              {/* Builtin & other groups */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                <span className="ef-mono text-[var(--text-3)] mr-1">内置/策略组:</span>
+                {['DIRECT', 'REJECT', ...otherGroups].map(item => {
+                  const checked = selectedNodes.includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => toggleNode(item)}
+                      className={`px-2 py-0.5 ef-mono text-[11px] font-bold border cursor-pointer ${
+                        checked
+                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
+                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)]'
+                      }`}
+                    >
+                      {checked ? '✓ ' : '+ '}
+                      {item}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Node grid */}
+              <div className="max-h-[260px] overflow-y-auto border border-[var(--border)] bg-[var(--surface)] p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {selectableNodes.length === 0 ? (
+                  <div className="col-span-full py-8 text-center text-[12.5px] text-[var(--text-3)]">
+                    {nodes.length === 0
+                      ? '当前尚未加载到订阅节点，请先在「订阅与节点」页添加并刷新订阅。'
+                      : '当前筛选条件无匹配节点。'}
+                  </div>
+                ) : (
+                  selectableNodes.map(node => {
+                    const checked = selectedNodes.includes(node.name);
+                    return (
+                      <button
+                        key={`${node.provider}-${node.name}`}
+                        type="button"
+                        onClick={() => toggleNode(node.name)}
+                        className={`text-left px-2.5 py-2 border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-[var(--accent-ui)] bg-[var(--accent-ui)]/15 text-[var(--text)]'
+                            : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-4 h-4 shrink-0 border grid place-items-center ef-mono text-[11px] font-extrabold ${
+                              checked
+                                ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
+                                : 'border-[var(--border-strong)] bg-[var(--surface)]'
+                            }`}
+                          >
+                            {checked ? '✓' : ''}
+                          </span>
+                          <span className="truncate text-[12.5px] font-bold">{node.name}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 ef-mono text-[10.5px]">
+                          {node.type && (
+                            <span className="px-1 py-0.5 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-3)]">
+                              {node.type}
+                            </span>
+                          )}
+                          {node.delay != null && node.delay > 0 && (
+                            <span
+                              className={
+                                node.delay < 150
+                                  ? 'text-[var(--ok)] font-bold'
+                                  : node.delay < 400
+                                    ? 'text-[var(--warn)] font-bold'
+                                    : 'text-[var(--err)] font-bold'
+                              }
+                            >
+                              {node.delay}ms
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="p-3.5 flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12.5px] font-bold text-[var(--text)]">PROVIDERS // 引用订阅源</span>
+                <div className="flex flex-wrap gap-2">
+                  {providers.length === 0 ? (
+                    <span className="text-[12px] text-[var(--text-3)]">暂无订阅源，请先在「订阅与节点」页添加。</span>
+                  ) : (
+                    providers.map(p => {
+                      const active = useProviders.includes(p.name);
+                      return (
+                        <button
+                          key={p.name}
+                          type="button"
+                          onClick={() => toggleUseProvider(p.name)}
+                          className={`px-3 py-1.5 ef-mono text-[12px] font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
+                              : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)]'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {p.name} ({p.node_count})
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <Field
+                  label="FILTER // 包含正则"
+                  value={filterExpr}
+                  onChange={e => setFilterExpr(e.target.value)}
+                  hint="留空表示纳入所选订阅全部节点。"
+                />
+                <Field
+                  label="EXCLUDE FILTER // 排除正则"
+                  value={excludeExpr}
+                  onChange={e => setExcludeExpr(e.target.value)}
+                  hint="匹配该正则的节点将从策略组中排除。"
+                />
+              </div>
+              {regexPreview.error ? (
+                <div className="ef-telemetry err">正则语法错误：{regexPreview.error}</div>
+              ) : (
+                <div className="p-2.5 border border-[var(--border)] bg-[var(--surface)] text-[12px]">
+                  <div className="ef-mono text-[11px] font-bold text-[var(--ok)] mb-1.5">
+                    LIVE MATCH // 当前命中 {regexPreview.matched.length} 个节点
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-[110px] overflow-y-auto">
+                    {regexPreview.matched.slice(0, 40).map(n => (
+                      <span
+                        key={`${n.provider}-${n.name}`}
+                        className="px-1.5 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] text-[11.5px] text-[var(--text-2)]"
+                      >
+                        {n.name}
+                      </span>
+                    ))}
+                    {regexPreview.matched.length > 40 && (
+                      <span className="ef-mono text-[11px] text-[var(--text-3)]">
+                        ...其余 {regexPreview.matched.length - 40} 个
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Bound Listeners (SOCKS5 / HTTP / MIXED) */}
+        <div className="border border-[var(--border-strong)] bg-[var(--surface-2)]">
+          <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="ef-mono text-[11px] font-extrabold px-1.5 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-fg)]">
+                02
+              </span>
+              <span className="text-[13.5px] font-extrabold text-[var(--text)]">
+                LISTENERS // 专属 SOCKS5 与 HTTP 代理端口
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button size="sm" onClick={() => addListenerDraft('socks')}>
+                + 添加 SOCKS5 端口
+              </Button>
+              <Button size="sm" onClick={() => addListenerDraft('http')}>
+                + 添加 HTTP 端口
+              </Button>
+              <Button size="sm" onClick={() => addListenerDraft('mixed')}>
+                + 添加 MIXED 端口
+              </Button>
+            </div>
+          </div>
+
+          <div className="p-3.5 flex flex-col gap-3">
+            {listeners.length === 0 ? (
+              <div className="py-5 text-center text-[12.5px] text-[var(--text-3)] border border-dashed border-[var(--border)]">
+                当前策略组尚未绑定独立入站端口，可点击上方按钮快速分配 SOCKS5 或 HTTP 代理地址。
+              </div>
+            ) : (
+              listeners.map(li => (
+                <div
+                  key={li.id}
+                  className="p-3 border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <OptionGroup
+                        value={li.type}
+                        onChange={v => updateListenerDraft(li.id, { type: v as ListenerDraft['type'] })}
+                        options={[
+                          { value: 'socks', label: 'SOCKS5' },
+                          { value: 'http', label: 'HTTP' },
+                          { value: 'mixed', label: 'MIXED' },
+                        ]}
+                      />
+                      <span className="ef-mono text-[11.5px] font-bold text-[var(--ok)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)]">
+                        {formatProxyUrl(li.type, effectiveHost, li.port, li.authUser, li.authPass)}
+                      </span>
+                    </div>
+                    <Button size="sm" variant="danger" onClick={() => removeListenerDraft(li.id)}>
+                      移除端口
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <Field
+                      label="PORT // 端口"
+                      type="number"
+                      value={li.port}
+                      onChange={e => updateListenerDraft(li.id, { port: e.target.value })}
+                    />
+                    <Field
+                      label="LISTEN // 监听地址"
+                      value={li.listen}
+                      onChange={e => updateListenerDraft(li.id, { listen: e.target.value })}
+                    />
+                    <Field
+                      label="USER // 鉴权账号（可选）"
+                      value={li.authUser}
+                      onChange={e => updateListenerDraft(li.id, { authUser: e.target.value })}
+                    />
+                    <Field
+                      label="PASS // 鉴权密码（可选）"
+                      passwordToggle
+                      value={li.authPass}
+                      onChange={e => updateListenerDraft(li.id, { authPass: e.target.value })}
+                    />
+                  </div>
+
+                  {(li.type === 'socks' || li.type === 'mixed') && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+                      <span className="text-[12px] text-[var(--text-2)]">启用 UDP 转发支持</span>
+                      <Switch checked={li.udp} onCheckedChange={v => updateListenerDraft(li.id, { udp: v })} />
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}

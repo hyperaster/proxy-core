@@ -1,0 +1,170 @@
+export interface UserInfo {
+  id: number;
+  username: string;
+  is_admin: boolean;
+  created_at: string;
+}
+
+export interface AuthMeResponse {
+  user: UserInfo;
+}
+
+export interface ProcessStatus {
+  managed: boolean;
+  binary_available: boolean;
+  running: boolean;
+  pid: number | null;
+  uptime_sec: number;
+  restarts: number;
+}
+
+export interface CoreSettings {
+  mixed_port: number;
+  allow_lan: boolean;
+  bind_address: string;
+  mode: 'rule' | 'global' | 'direct';
+  log_level: 'debug' | 'info' | 'warning' | 'error' | 'silent';
+  ipv6: boolean;
+  unified_delay: boolean;
+  tcp_concurrent: boolean;
+  external_controller: string;
+}
+
+export interface UiSettings {
+  display_host: string;
+  test_url: string;
+  test_timeout_ms: number;
+  auto_reload: boolean;
+}
+
+export interface ListenerAuthUser {
+  username: string;
+  password: string;
+}
+
+export interface ListenerItem {
+  name: string;
+  type: 'socks' | 'http' | 'mixed';
+  port: number;
+  listen: string;
+  proxy: string;
+  udp: boolean;
+  users: ListenerAuthUser[];
+}
+
+export interface RuntimeNode {
+  name: string;
+  type: string;
+  delay: number | null;
+}
+
+export interface ProxyGroupItem {
+  name: string;
+  type: 'select' | 'url-test' | 'fallback' | 'load-balance';
+  selection_mode: 'manual' | 'filter';
+  selected_nodes: string[];
+  use: string[];
+  proxies: string[];
+  filter: string;
+  exclude_filter: string;
+  url: string;
+  interval: number;
+  tolerance: number;
+  strategy: string;
+  listeners: ListenerItem[];
+  now: string;
+  runtime_nodes: RuntimeNode[];
+}
+
+export interface ProviderHealthCheck {
+  enable: boolean;
+  url: string;
+  interval: number;
+}
+
+export interface ProviderItem {
+  name: string;
+  type: string;
+  url: string;
+  path: string;
+  interval: number;
+  health_check: ProviderHealthCheck;
+  node_count: number;
+  updated_at: string;
+  subscription_info: {
+    Upload?: number;
+    Download?: number;
+    Total?: number;
+    Expire?: number;
+  };
+}
+
+export interface NodeItem {
+  name: string;
+  provider: string;
+  type: string;
+  delay: number | null;
+  udp: boolean;
+}
+
+export interface OverviewResponse {
+  version: string;
+  mihomo_online: boolean;
+  mihomo_version: string | null;
+  process: ProcessStatus;
+  core_settings: CoreSettings;
+  ui_settings: UiSettings;
+  groups: ProxyGroupItem[];
+  listeners: ListenerItem[];
+  providers: ProviderItem[];
+  nodes: NodeItem[];
+  builtin_proxies: string[];
+}
+
+export interface ConnectionMetadata {
+  network?: string;
+  type?: string;
+  sourceIP?: string;
+  sourcePort?: string;
+  destinationIP?: string;
+  destinationPort?: string;
+  host?: string;
+  process?: string;
+}
+
+export interface ConnectionItem {
+  id: string;
+  metadata: ConnectionMetadata;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+}
+
+export interface TrafficResponse {
+  up: number;
+  down: number;
+  upload_total: number;
+  download_total: number;
+  connections: ConnectionItem[];
+}
+
+export interface LogLine {
+  time: string;
+  level: string;
+  payload: string;
+}
+
+export interface BackupItem {
+  name: string;
+  size: number;
+  modified_at: string;
+}
+
+export interface ReloadResult {
+  reloaded: boolean;
+  reason?: string;
+  error?: string;
+}
