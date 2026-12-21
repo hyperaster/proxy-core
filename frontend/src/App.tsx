@@ -14,6 +14,16 @@ import { useTheme, type ThemeMode, type ThemePref } from './hooks/useTheme';
 
 type TabId = 'groups' | 'providers' | 'traffic' | 'settings';
 
+const VALID_TABS: readonly TabId[] = ['groups', 'providers', 'traffic', 'settings'];
+
+function readInitialTab(): TabId {
+  try {
+    const seg = window.location.hash.replace(/^#\/?/, '').split('/')[0] as TabId;
+    if (VALID_TABS.includes(seg)) return seg;
+  } catch {}
+  return 'groups';
+}
+
 const NAV_ITEMS: NavItem[] = [
   { id: 'groups', idx: '01', cn: '策略与端口', mobileCn: '端口', en: 'GROUPS', crumb: '01 // 策略与端口 GROUPS' },
   { id: 'providers', idx: '02', cn: '订阅与节点', mobileCn: '订阅', en: 'PROVIDERS', crumb: '02 // 订阅与节点 PROVIDERS' },
@@ -44,7 +54,7 @@ function ProxyHubWorkspace({
 }) {
   const { toast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<TabId>('groups');
+  const [activeTab, setActiveTab] = useState<TabId>(readInitialTab);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -80,10 +90,15 @@ function ProxyHubWorkspace({
 
   useScrollLock(composerOpen);
 
-  useNavHistory([
-    { id: 'tab', active: activeTab !== 'groups', onBack: () => setActiveTab('groups') },
-    { id: 'composer', active: composerOpen, onBack: () => setComposerOpen(false) },
-  ]);
+  const routeHash = activeTab === 'groups' ? '' : `#/${activeTab}`;
+
+  useNavHistory(
+    [
+      { id: 'tab', active: activeTab !== 'groups', onBack: () => setActiveTab('groups') },
+      { id: 'composer', active: composerOpen, onBack: () => setComposerOpen(false) },
+    ],
+    routeHash,
+  );
 
   const openCreateGroup = (initialNodes: string[] = []) => {
     setEditingGroup(null);

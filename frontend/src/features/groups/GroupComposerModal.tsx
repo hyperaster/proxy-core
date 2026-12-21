@@ -319,12 +319,8 @@ export function GroupComposerModal({
         </div>
 
         {groupType !== 'select' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
-            <Field
-              label="TEST URL // 测速地址"
-              value={testUrl}
-              onChange={e => setTestUrl(e.target.value)}
-            />
+          <div className="ef-anim-fade grid grid-cols-1 md:grid-cols-3 gap-3 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
+            <Field label="TEST URL // 测速地址" value={testUrl} onChange={e => setTestUrl(e.target.value)} />
             <Field
               label="INTERVAL // 测速间隔（秒）"
               type="number"
@@ -346,7 +342,7 @@ export function GroupComposerModal({
         <div className="border border-[var(--border-strong)] bg-[var(--surface-2)]">
           <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <span className="ef-mono text-[11px] font-extrabold px-1.5 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-fg)]">
+              <span className="ef-mono text-[11px] font-extrabold px-1.5 py-0.5 bg-[#f3c704] text-[#181a1f]">
                 01
               </span>
               <span className="text-[13.5px] font-extrabold text-[var(--text)]">NODES // 节点编排</span>
@@ -362,12 +358,16 @@ export function GroupComposerModal({
           </div>
 
           {selectionMode === 'manual' ? (
-            <div className="p-3.5 flex flex-col gap-3">
-              {/* Search + Region quick filter */}
+            <div className="ef-anim-fade p-3.5 flex flex-col gap-3">
+              {/* Search + Provider filter */}
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[200px]">
+                <div className="flex items-center flex-1 min-w-[200px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
+                  <span className="px-2.5 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
+                    FILTER &gt;
+                  </span>
                   <input
-                    className="ef-input w-full pr-8"
+                    type="text"
+                    className="flex-1 min-w-0 py-1.5 pr-2 border-0 bg-transparent text-[var(--text)] text-[13px] outline-none"
                     value={nodeSearch}
                     onChange={e => setNodeSearch(e.target.value)}
                     placeholder="按节点名称或协议搜索"
@@ -377,7 +377,7 @@ export function GroupComposerModal({
                       type="button"
                       onClick={() => setNodeSearch('')}
                       aria-label="清空搜索"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] px-1 cursor-pointer bg-transparent border-0"
+                      className="px-2 py-1.5 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] cursor-pointer bg-transparent border-0 shrink-0"
                     >
                       ✕
                     </button>
@@ -402,10 +402,10 @@ export function GroupComposerModal({
                       key={r}
                       type="button"
                       onClick={() => setNodeSearch(prev => (prev === r ? '' : r))}
-                      className={`px-2 py-0.5 text-[11.5px] font-bold border cursor-pointer transition-colors ${
+                      className={`ef-pressable px-2 py-0.5 text-[11.5px] font-bold border cursor-pointer ${
                         nodeSearch === r
-                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
-                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--border-strong)]'
+                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
                       }`}
                     >
                       {r}
@@ -438,10 +438,10 @@ export function GroupComposerModal({
                       key={item}
                       type="button"
                       onClick={() => toggleNode(item)}
-                      className={`px-2 py-0.5 ef-mono text-[11px] font-bold border cursor-pointer ${
+                      className={`ef-pressable px-2 py-0.5 ef-mono text-[11px] font-bold border cursor-pointer ${
                         checked
-                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
-                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)]'
+                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
                       }`}
                     >
                       {checked ? '✓ ' : '+ '}
@@ -467,17 +467,17 @@ export function GroupComposerModal({
                         key={`${node.provider}-${node.name}`}
                         type="button"
                         onClick={() => toggleNode(node.name)}
-                        className={`text-left px-2.5 py-2 border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        className={`ef-pressable text-left px-2.5 py-2 border flex items-center justify-between gap-2 cursor-pointer ${
                           checked
-                            ? 'border-[var(--accent-ui)] bg-[var(--accent-ui)]/15 text-[var(--text)]'
-                            : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--border-strong)]'
+                            ? 'border-[var(--accent-ui)] bg-[var(--accent-dim)] text-[var(--text)]'
+                            : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--accent-ui)]'
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={`w-4 h-4 shrink-0 border grid place-items-center ef-mono text-[11px] font-extrabold ${
                               checked
-                                ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
+                                ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
                                 : 'border-[var(--border-strong)] bg-[var(--surface)]'
                             }`}
                           >
@@ -498,7 +498,7 @@ export function GroupComposerModal({
                                   ? 'text-[var(--ok)] font-bold'
                                   : node.delay < 400
                                     ? 'text-[var(--warn)] font-bold'
-                                    : 'text-[var(--err)] font-bold'
+                                    : 'text-[var(--danger)] font-bold'
                               }
                             >
                               {node.delay}ms
@@ -512,7 +512,7 @@ export function GroupComposerModal({
               </div>
             </div>
           ) : (
-            <div className="p-3.5 flex flex-col gap-3">
+            <div className="ef-anim-fade p-3.5 flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12.5px] font-bold text-[var(--text)]">PROVIDERS // 引用订阅源</span>
                 <div className="flex flex-wrap gap-2">
@@ -526,10 +526,10 @@ export function GroupComposerModal({
                           key={p.name}
                           type="button"
                           onClick={() => toggleUseProvider(p.name)}
-                          className={`px-3 py-1.5 ef-mono text-[12px] font-bold border cursor-pointer ${
+                          className={`ef-pressable px-3 py-1.5 ef-mono text-[12px] font-bold border cursor-pointer ${
                             active
-                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
-                              : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)]'
+                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                              : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
                           }`}
                         >
                           {active ? '✓ ' : '+ '}
@@ -586,7 +586,7 @@ export function GroupComposerModal({
         <div className="border border-[var(--border-strong)] bg-[var(--surface-2)]">
           <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <span className="ef-mono text-[11px] font-extrabold px-1.5 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-fg)]">
+              <span className="ef-mono text-[11px] font-extrabold px-1.5 py-0.5 bg-[#f3c704] text-[#181a1f]">
                 02
               </span>
               <span className="text-[13.5px] font-extrabold text-[var(--text)]">
@@ -615,7 +615,7 @@ export function GroupComposerModal({
               listeners.map(li => (
                 <div
                   key={li.id}
-                  className="p-3 border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3"
+                  className="ef-anim-fade p-3 border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3"
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">

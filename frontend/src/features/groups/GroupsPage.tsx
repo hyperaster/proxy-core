@@ -111,33 +111,53 @@ export function GroupsPage({
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section className="ef-anim-page w-full">
       <HeroBanner
-        kicker="PROXY HUB // MULTI-PORT ROUTING MATRIX"
+        kicker="SECTOR 01 // MULTI-PORT ROUTING MATRIX"
         title="GROUPS // 策略组与代理端口"
         desc="从订阅节点中精确勾选或按规则编排策略组，并为每个群组绑定独立的 SOCKS5 与 HTTP 代理入口。"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
+          <>
             <Button variant="accent" onClick={onCreateGroup}>
               + 新建策略组
             </Button>
-            <Button onClick={() => void handleReloadCore()} disabled={reloading}>
-              {reloading ? '重载中...' : '热重载内核'}
+            <Button variant="outline" onClick={() => void handleReloadCore()} disabled={reloading}>
+              {reloading ? '重载中...' : '↻ 热重载内核'}
             </Button>
-            <Button onClick={() => void onRefresh()}>刷新状态</Button>
-          </div>
+            <Button variant="outline" onClick={() => void onRefresh()}>
+              刷新状态
+            </Button>
+          </>
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="GROUPS // 策略组" value={groups.length} sub="已编排调度群组" accentGreen={false} />
-        <KpiCard label="LISTENERS // 代理端口" value={listeners.length} sub="SOCKS5 / HTTP / MIXED" accentGreen={true} />
-        <KpiCard label="NODES // 节点池" value={nodes.length} sub={`来自 ${overview?.providers?.length ?? 0} 个订阅`} accentGreen={false} />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5 mb-5">
+        <KpiCard
+          label="GROUPS // 策略组"
+          value={String(groups.length).padStart(2, '0')}
+          sub="已编排调度群组。"
+        />
+        <KpiCard
+          label="LISTENERS // 代理端口"
+          value={String(listeners.length).padStart(2, '0')}
+          accentGreen
+          sub="SOCKS5 / HTTP / MIXED 入口。"
+        />
+        <KpiCard
+          label="NODES // 节点池"
+          value={String(nodes.length).padStart(2, '0')}
+          sub={`来自 ${overview?.providers?.length ?? 0} 个订阅源。`}
+        />
         <KpiCard
           label="CORE // 内核状态"
           value={overview?.mihomo_online ? 'ONLINE' : 'OFFLINE'}
-          sub={overview?.mihomo_version ? `MIHOMO ${overview.mihomo_version}` : '等待内核就绪'}
-          accentGreen={true}
+          accentGreen={Boolean(overview?.mihomo_online)}
+          valueStyle={
+            overview?.mihomo_online
+              ? { fontSize: '20px' }
+              : { fontSize: '20px', color: 'var(--warn)' }
+          }
+          sub={overview?.mihomo_version ? `MIHOMO ${overview.mihomo_version}` : '等待内核就绪。'}
         />
       </div>
 
@@ -145,6 +165,7 @@ export function GroupsPage({
         idx="01"
         title="ROUTING GROUPS // 策略组与绑定入口"
         tag={`${groups.length} GROUPS`}
+        tagTone={groups.length > 0 ? 'ok' : ''}
       >
         {loading && groups.length === 0 ? (
           <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">LOADING GROUPS...</div>
@@ -160,40 +181,41 @@ export function GroupsPage({
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            {groups.map(g => {
+            {groups.map((g, idx) => {
               const isExpanded = expandedGroup === g.name;
               const nodeList = g.runtime_nodes || [];
               const activeDelay = nodeList.find(n => n.name === g.now)?.delay;
               return (
-                <div
+                <article
                   key={g.name}
-                  className="border border-[var(--border-strong)] bg-[var(--surface-2)] flex flex-col justify-between"
+                  className="ef-chamfer-card relative bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col justify-between transition-[border-color,transform] duration-150 hover:border-[var(--accent-ui)] hover:-translate-y-0.5 min-w-0"
                 >
                   {/* Group Header */}
-                  <div className="px-4 py-3 border-b border-[var(--border)] flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                  <div className="ef-prts-mask relative px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-start justify-between gap-2 overflow-hidden">
+                    <div className="relative z-[1] min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[15px] font-extrabold text-[var(--text)] truncate">{g.name}</span>
-                        <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 bg-[var(--surface)] border border-[var(--border-strong)] text-[var(--text-2)]">
+                        <span className="text-[15.5px] font-extrabold text-[var(--text)] truncate">{g.name}</span>
+                        <span className="ef-tag accent">
                           {STRATEGY_LABELS[g.type] || g.type.toUpperCase()}
                         </span>
-                        <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-3)]">
-                          {g.selection_mode === 'manual' ? '精确勾选' : '正则筛选'} · {nodeList.length || g.selected_nodes.length} 节点
+                        <span className="ef-tag">
+                          {g.selection_mode === 'manual' ? '精确勾选' : '正则筛选'} ·{' '}
+                          {nodeList.length || g.selected_nodes.length} 节点
                         </span>
                       </div>
-                      <div className="mt-1.5 flex items-center gap-2 text-[12px] text-[var(--text-2)] flex-wrap">
-                        <span className="ef-mono text-[11px] text-[var(--text-3)]">ACTIVE:</span>
-                        <span className="font-bold text-[var(--text)] truncate max-w-[260px]">
+                      <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] flex items-center gap-2 flex-wrap">
+                        <span>GRP-{String(idx + 1).padStart(2, '0')} // ACTIVE</span>
+                        <span className="font-bold text-[var(--text)] truncate max-w-[240px]">
                           {g.now || '未激活'}
                         </span>
                         {activeDelay != null && activeDelay > 0 && (
                           <span
-                            className={`ef-mono text-[11px] font-bold ${
+                            className={`font-bold ${
                               activeDelay < 150
                                 ? 'text-[var(--ok)]'
                                 : activeDelay < 400
                                   ? 'text-[var(--warn)]'
-                                  : 'text-[var(--err)]'
+                                  : 'text-[var(--danger)]'
                             }`}
                           >
                             {activeDelay}ms
@@ -202,7 +224,7 @@ export function GroupsPage({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="relative z-[1] flex items-center gap-1.5 shrink-0">
                       <Button
                         size="sm"
                         onClick={() => void handleTestDelay(g)}
@@ -228,14 +250,14 @@ export function GroupsPage({
                       <button
                         type="button"
                         onClick={() => onEditGroup(g)}
-                        className="ef-mono text-[11px] font-bold text-[var(--accent-text)] bg-transparent border-0 cursor-pointer hover:underline"
+                        className="ef-pressable ef-mono text-[11px] font-bold text-[var(--accent-ui)] bg-transparent border-0 cursor-pointer hover:underline"
                       >
                         + 配置端口
                       </button>
                     </div>
                     {g.listeners.length === 0 ? (
                       <div className="text-[12px] text-[var(--text-3)]">
-                        未绑定独立端口，点击右侧「编排 / 端口」可为该群组分配 SOCKS5 或 HTTP 端口。
+                        未绑定独立端口，点击「编排 / 端口」可为该群组分配 SOCKS5 或 HTTP 端口。
                       </div>
                     ) : (
                       <div className="flex flex-col gap-1.5">
@@ -244,13 +266,13 @@ export function GroupsPage({
                           return (
                             <div
                               key={`${li.type}-${li.port}`}
-                              className="px-2.5 py-1.5 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2 flex-wrap"
+                              className="px-2.5 py-1.5 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2 flex-wrap transition-colors hover:border-[var(--border-strong)]"
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 <span
                                   className={`ef-mono text-[10.5px] font-extrabold px-1.5 py-0.5 ${
                                     li.type === 'socks'
-                                      ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)]'
+                                      ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
                                       : 'bg-[var(--ok)] text-[#111518]'
                                   }`}
                                 >
@@ -271,7 +293,7 @@ export function GroupsPage({
                   </div>
 
                   {/* Runtime Nodes Switcher */}
-                  <div className="px-4 py-2.5">
+                  <div className="px-4 py-3 flex-1">
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
                         NODES // 节点列表 ({nodeList.length})
@@ -280,7 +302,7 @@ export function GroupsPage({
                         <button
                           type="button"
                           onClick={() => setExpandedGroup(isExpanded ? null : g.name)}
-                          className="ef-mono text-[11px] font-bold text-[var(--text-2)] bg-transparent border-0 cursor-pointer hover:text-[var(--text)]"
+                          className="ef-pressable ef-mono text-[11px] font-bold text-[var(--text-2)] bg-transparent border-0 cursor-pointer hover:text-[var(--text)]"
                         >
                           {isExpanded ? '收起节点 ▲' : `展开全部 ${nodeList.length} 个 ▼`}
                         </button>
@@ -289,7 +311,7 @@ export function GroupsPage({
                     {nodeList.length === 0 ? (
                       <div className="text-[12px] text-[var(--text-3)]">暂无可用运行态节点。</div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <div className="ef-anim-fade grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {(isExpanded ? nodeList : nodeList.slice(0, 6)).map(n => {
                           const isActive = n.name === g.now;
                           const canSwitch = g.type === 'select' && overview?.mihomo_online;
@@ -299,11 +321,11 @@ export function GroupsPage({
                               type="button"
                               disabled={!canSwitch}
                               onClick={() => canSwitch && void handleSelectNode(g, n.name)}
-                              className={`px-2.5 py-1.5 border text-left flex items-center justify-between gap-2 transition-colors ${
+                              className={`ef-pressable px-2.5 py-1.5 border text-left flex items-center justify-between gap-2 ${
                                 isActive
-                                  ? 'border-[var(--accent-ui)] bg-[var(--accent-ui)]/15 text-[var(--text)]'
-                                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-2)]'
-                              } ${canSwitch ? 'cursor-pointer hover:border-[var(--border-strong)]' : 'cursor-default'}`}
+                                  ? 'border-[var(--accent-ui)] bg-[var(--accent-dim)] text-[var(--text)]'
+                                  : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)]'
+                              } ${canSwitch ? 'cursor-pointer hover:border-[var(--accent-ui)]' : 'cursor-default'}`}
                             >
                               <span className="truncate text-[12px] font-bold">
                                 {isActive ? '▸ ' : ''}
@@ -314,12 +336,12 @@ export function GroupsPage({
                                   n.delay == null
                                     ? 'text-[var(--text-3)]'
                                     : n.delay === 0
-                                      ? 'text-[var(--err)]'
+                                      ? 'text-[var(--danger)]'
                                       : n.delay < 150
                                         ? 'text-[var(--ok)]'
                                         : n.delay < 400
                                           ? 'text-[var(--warn)]'
-                                          : 'text-[var(--err)]'
+                                          : 'text-[var(--danger)]'
                                 }`}
                               >
                                 {n.delay == null ? '--' : n.delay === 0 ? 'TIMEOUT' : `${n.delay}ms`}
@@ -330,12 +352,12 @@ export function GroupsPage({
                       </div>
                     )}
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>
         )}
       </Panel>
-    </div>
+    </section>
   );
 }

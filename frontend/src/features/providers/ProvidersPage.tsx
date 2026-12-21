@@ -175,13 +175,13 @@ export function ProvidersPage({
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section className="ef-anim-page w-full">
       <HeroBanner
-        kicker="PROXY HUB // SUBSCRIPTION & NODE POOL"
+        kicker="SECTOR 02 // SUBSCRIPTION & NODE POOL"
         title="PROVIDERS // 订阅与节点池"
         desc="管理远程代理订阅源并浏览全部可用节点；可直接勾选任意节点一键创建专属策略组与代理端口。"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
+          <>
             <Button variant="accent" onClick={openCreate}>
               + 添加订阅源
             </Button>
@@ -196,213 +196,253 @@ export function ProvidersPage({
                 用已选 {picked.length} 个节点建组
               </Button>
             )}
-          </div>
+          </>
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="PROVIDERS // 订阅源" value={providers.length} sub="proxy-providers" accentGreen={false} />
-        <KpiCard label="TOTAL NODES // 总节点" value={nodes.length} sub="已加载全部节点" accentGreen={true} />
-        <KpiCard label="FILTERED // 当前筛选" value={filteredNodes.length} sub="满足搜索条件" accentGreen={false} />
-        <KpiCard label="PICKED // 待建组勾选" value={picked.length} sub="勾选后可一键成组" accentGreen={true} />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5 mb-5">
+        <KpiCard
+          label="PROVIDERS // 订阅源"
+          value={String(providers.length).padStart(2, '0')}
+          sub="远程节点订阅。"
+        />
+        <KpiCard
+          label="TOTAL NODES // 总节点"
+          value={String(nodes.length).padStart(2, '0')}
+          accentGreen
+          sub="当前已加载全部节点。"
+        />
+        <KpiCard
+          label="FILTERED // 当前筛选"
+          value={String(filteredNodes.length).padStart(2, '0')}
+          sub="满足搜索条件的节点。"
+        />
+        <KpiCard
+          label="PICKED // 待建组勾选"
+          value={String(picked.length).padStart(2, '0')}
+          accentGreen
+          sub="勾选后可一键创建群组。"
+        />
       </div>
 
-      <Panel idx="01" title="SUBSCRIPTIONS // 订阅源管理" tag={`${providers.length} SOURCES`}>
-        {providers.length === 0 ? (
-          <div className="py-10 flex flex-col items-center gap-3 text-center">
-            <div className="text-[14px] font-bold text-[var(--text)]">暂无订阅源</div>
-            <div className="text-[12.5px] text-[var(--text-3)]">添加远程订阅链接后，内核将自动拉取节点列表供策略组编排使用。</div>
-            <Button variant="accent" onClick={openCreate}>
-              + 添加第一个订阅源
-            </Button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {providers.map(p => {
-              const info = p.subscription_info || {};
-              const used = (info.Upload || 0) + (info.Download || 0);
-              const total = info.Total || 0;
-              return (
-                <div
-                  key={p.name}
-                  className="p-4 border border-[var(--border-strong)] bg-[var(--surface-2)] flex flex-col gap-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[15px] font-extrabold text-[var(--text)]">{p.name}</span>
-                        <span className="ef-mono text-[11px] font-bold px-1.5 py-0.5 bg-[var(--surface)] border border-[var(--border)] text-[var(--ok)]">
-                          {p.node_count} NODES
-                        </span>
-                      </div>
-                      <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] truncate">
-                        更新周期 {p.interval}s {p.updated_at ? `· 最近更新 ${p.updated_at.slice(0, 19).replace('T', ' ')}` : ''}
-                      </div>
-                      {total > 0 && (
-                        <div className="mt-1 ef-mono text-[11px] text-[var(--text-2)]">
-                          流量：{fmtBytes(used)} / {fmtBytes(total)}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-                      <Button
-                        size="sm"
-                        onClick={() => void handleRefreshProvider(p.name)}
-                        disabled={busyProvider === p.name || !mihomoOnline}
-                      >
-                        {busyProvider === p.name ? '处理中' : '更新订阅'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => void handleHealthcheck(p.name)}
-                        disabled={busyProvider === p.name || !mihomoOnline}
-                      >
-                        全量测速
-                      </Button>
-                      <Button size="sm" onClick={() => openEdit(p)}>
-                        编辑
-                      </Button>
-                      <Button size="sm" variant="danger" onClick={() => void handleDeleteProvider(p)}>
-                        删除
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Panel>
-
-      <Panel idx="02" title="NODE POOL // 节点池与快速建组" tag={`${filteredNodes.length} NODES`}>
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative flex-1 min-w-[220px] max-w-[380px]">
-                <input
-                  className="ef-input w-full pr-8"
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  placeholder="搜索节点名称或协议类型"
-                />
-                {search && (
-                  <button
-                    type="button"
-                    onClick={() => setSearch('')}
-                    aria-label="清空搜索"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] px-1 cursor-pointer bg-transparent border-0"
-                  >
-                    ✕
-                  </button>
-                )}
+      <div className="flex flex-col gap-5">
+        <Panel
+          idx="01"
+          title="SUBSCRIPTIONS // 订阅源管理"
+          tag={`${providers.length} SOURCES`}
+          tagTone={providers.length > 0 ? 'ok' : ''}
+        >
+          {providers.length === 0 ? (
+            <div className="py-10 flex flex-col items-center gap-3 text-center">
+              <div className="text-[14px] font-bold text-[var(--text)]">暂无订阅源</div>
+              <div className="text-[12.5px] text-[var(--text-3)]">
+                添加远程订阅链接后，内核将自动拉取节点列表供策略组编排使用。
               </div>
-              {providers.length > 0 && (
-                <OptionGroup
-                  value={providerFilter}
-                  onChange={setProviderFilter}
-                  options={[
-                    { value: 'ALL', label: '全部来源' },
-                    ...providers.map(p => ({ value: p.name, label: p.name })),
-                  ]}
-                />
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              {picked.length > 0 && (
-                <>
-                  <Button size="sm" onClick={() => setPicked([])}>
-                    清空勾选 ({picked.length})
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="accent"
-                    onClick={() => {
-                      onCreateGroupFromNodes(picked);
-                      setPicked([]);
-                    }}
-                  >
-                    将所选 {picked.length} 个节点创建为策略组
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {filteredNodes.length === 0 ? (
-            <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">
-              {nodes.length === 0 ? (
-                '暂无节点数据，请先添加并更新订阅源。'
-              ) : (
-                <div className="flex flex-col items-center gap-2">
-                  <span>当前筛选条件下无匹配节点。</span>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setSearch('');
-                      setProviderFilter('ALL');
-                    }}
-                  >
-                    重置筛选
-                  </Button>
-                </div>
-              )}
+              <Button variant="accent" onClick={openCreate}>
+                + 添加第一个订阅源
+              </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-              {filteredNodes.map(n => {
-                const isPicked = picked.includes(n.name);
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              {providers.map((p, idx) => {
+                const info = p.subscription_info || {};
+                const used = (info.Upload || 0) + (info.Download || 0);
+                const total = info.Total || 0;
                 return (
-                  <div
-                    key={`${n.provider}-${n.name}`}
-                    className={`px-3 py-2 border flex items-center justify-between gap-2 transition-colors ${
-                      isPicked
-                        ? 'border-[var(--accent-ui)] bg-[var(--accent-ui)]/15'
-                        : 'border-[var(--border)] bg-[var(--surface-2)]'
-                    }`}
+                  <article
+                    key={p.name}
+                    className="ef-chamfer-card relative bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col transition-[border-color,transform] duration-150 hover:border-[var(--accent-ui)] hover:-translate-y-0.5 min-w-0"
                   >
-                    <button
-                      type="button"
-                      onClick={() => togglePick(n.name)}
-                      className="flex items-center gap-2 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
-                    >
-                      <span
-                        className={`w-4 h-4 shrink-0 border grid place-items-center ef-mono text-[11px] font-extrabold ${
-                          isPicked
-                            ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-fg)] border-[var(--accent-ui)]'
-                            : 'border-[var(--border-strong)] bg-[var(--surface)]'
-                        }`}
-                      >
-                        {isPicked ? '✓' : ''}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-[12.5px] font-bold text-[var(--text)] truncate">{n.name}</div>
-                        <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
-                          {n.provider} · {n.type || 'PROXY'}
+                    <div className="ef-prts-mask relative px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-start justify-between gap-2 overflow-hidden">
+                      <div className="relative z-[1] min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[15px] font-extrabold text-[var(--text)]">{p.name}</span>
+                          <span className="ef-tag ok">{p.node_count} NODES</span>
+                        </div>
+                        <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] truncate">
+                          SUB-{String(idx + 1).padStart(2, '0')} // 周期 {p.interval}s
+                          {p.updated_at ? ` · 更新于 ${p.updated_at.slice(0, 19).replace('T', ' ')}` : ''}
                         </div>
                       </div>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!mihomoOnline || testingNode === n.name}
-                      onClick={() => void handleTestSingleNode(n.name)}
-                      className="ef-mono text-[11px] font-bold px-2 py-1 border border-[var(--border)] bg-[var(--surface)] cursor-pointer shrink-0"
-                    >
-                      {testingNode === n.name
-                        ? '...'
-                        : n.delay == null
-                          ? '测速'
-                          : n.delay === 0
-                            ? '超时'
-                            : `${n.delay}ms`}
-                    </button>
-                  </div>
+                      <div className="relative z-[1] flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                        <Button
+                          size="sm"
+                          onClick={() => void handleRefreshProvider(p.name)}
+                          disabled={busyProvider === p.name || !mihomoOnline}
+                        >
+                          {busyProvider === p.name ? '处理中' : '更新订阅'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => void handleHealthcheck(p.name)}
+                          disabled={busyProvider === p.name || !mihomoOnline}
+                        >
+                          全量测速
+                        </Button>
+                        <Button size="sm" onClick={() => openEdit(p)}>
+                          编辑
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => void handleDeleteProvider(p)}>
+                          删除
+                        </Button>
+                      </div>
+                    </div>
+                    {total > 0 && (
+                      <div className="px-4 py-2 ef-mono text-[11px] text-[var(--text-2)] bg-[var(--surface)]">
+                        已用流量：{fmtBytes(used)} / {fmtBytes(total)}
+                      </div>
+                    )}
+                  </article>
                 );
               })}
             </div>
           )}
-        </div>
-      </Panel>
+        </Panel>
+
+        <Panel idx="02" title="NODE POOL // 节点池与快速建组" tag={`${filteredNodes.length} NODES`}>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+                <div className="flex items-center flex-1 min-w-[220px] max-w-[420px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
+                  <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
+                    FILTER &gt;
+                  </span>
+                  <input
+                    type="text"
+                    className="flex-1 min-w-0 py-2 pr-2 border-0 bg-transparent text-[var(--text)] text-[13.5px] outline-none"
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                    placeholder="搜索节点名称或协议类型"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch('')}
+                      aria-label="清空搜索"
+                      className="px-2.5 py-2 text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold cursor-pointer bg-transparent border-0 shrink-0"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                {providers.length > 0 && (
+                  <OptionGroup
+                    value={providerFilter}
+                    onChange={setProviderFilter}
+                    options={[
+                      { value: 'ALL', label: '全部来源' },
+                      ...providers.map(p => ({ value: p.name, label: p.name })),
+                    ]}
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {picked.length > 0 && (
+                  <>
+                    <Button size="sm" onClick={() => setPicked([])}>
+                      清空勾选 ({picked.length})
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      onClick={() => {
+                        onCreateGroupFromNodes(picked);
+                        setPicked([]);
+                      }}
+                    >
+                      将所选 {picked.length} 个节点创建为策略组
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {filteredNodes.length === 0 ? (
+              <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">
+                {nodes.length === 0 ? (
+                  '暂无节点数据，请先添加并更新订阅源。'
+                ) : (
+                  <div className="flex flex-col items-center gap-2">
+                    <span>当前筛选条件下无匹配节点。</span>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setSearch('');
+                        setProviderFilter('ALL');
+                      }}
+                    >
+                      重置筛选
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                {filteredNodes.map(n => {
+                  const isPicked = picked.includes(n.name);
+                  return (
+                    <div
+                      key={`${n.provider}-${n.name}`}
+                      className={`px-3 py-2 border flex items-center justify-between gap-2 transition-colors ${
+                        isPicked
+                          ? 'border-[var(--accent-ui)] bg-[var(--accent-dim)]'
+                          : 'border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => togglePick(n.name)}
+                        className="ef-pressable flex items-center gap-2 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                      >
+                        <span
+                          className={`w-4 h-4 shrink-0 border grid place-items-center ef-mono text-[11px] font-extrabold ${
+                            isPicked
+                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                              : 'border-[var(--border-strong)] bg-[var(--surface)]'
+                          }`}
+                        >
+                          {isPicked ? '✓' : ''}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-bold text-[var(--text)] truncate">{n.name}</div>
+                          <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
+                            {n.provider} · {n.type || 'PROXY'}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!mihomoOnline || testingNode === n.name}
+                        onClick={() => void handleTestSingleNode(n.name)}
+                        className={`ef-pressable ef-mono text-[11px] font-bold px-2 py-1 border border-[var(--border)] bg-[var(--surface)] cursor-pointer shrink-0 hover:border-[var(--accent-ui)] ${
+                          n.delay == null
+                            ? 'text-[var(--text-2)]'
+                            : n.delay === 0
+                              ? 'text-[var(--danger)]'
+                              : n.delay < 150
+                                ? 'text-[var(--ok)]'
+                                : n.delay < 400
+                                  ? 'text-[var(--warn)]'
+                                  : 'text-[var(--danger)]'
+                        }`}
+                      >
+                        {testingNode === n.name
+                          ? '...'
+                          : n.delay == null
+                            ? '测速'
+                            : n.delay === 0
+                              ? '超时'
+                              : `${n.delay}ms`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </Panel>
+      </div>
 
       <Modal
         open={modalOpen}
@@ -449,7 +489,7 @@ export function ProvidersPage({
               <Switch checked={hcEnable} onCheckedChange={setHcEnable} />
             </div>
             {hcEnable && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="ef-anim-fade grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field label="CHECK URL // 探测地址" value={hcUrl} onChange={e => setHcUrl(e.target.value)} />
                 <Field
                   label="CHECK INTERVAL // 探测间隔（秒）"
@@ -462,6 +502,6 @@ export function ProvidersPage({
           </div>
         </div>
       </Modal>
-    </div>
+    </section>
   );
 }

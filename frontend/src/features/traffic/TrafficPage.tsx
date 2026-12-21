@@ -119,143 +119,191 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section className="ef-anim-page w-full">
       <HeroBanner
-        kicker="PROXY HUB // LIVE TELEMETRY & LOGS"
+        kicker="SECTOR 03 // LIVE TELEMETRY & LOGS"
         title="TRAFFIC // 连接与流量监控"
         desc="实时观测 mihomo 上下行速率、活跃会话链路与内核运行日志。"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button onClick={() => void poll()}>立即刷新</Button>
-            <Button variant="danger" onClick={() => void handleCloseAll()} disabled={!mihomoOnline || connections.length === 0}>
+          <>
+            <Button variant="outline" onClick={() => void poll()}>
+              ↻ 立即刷新
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void handleCloseAll()}
+              disabled={!mihomoOnline || connections.length === 0}
+            >
               断开全部连接
             </Button>
-          </div>
+          </>
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="DOWNLINK // 实时下行" value={fmtSpeed(down)} sub={`累计 ${fmtSize(downTotal)}`} accentGreen={false} />
-        <KpiCard label="UPLINK // 实时上行" value={fmtSpeed(up)} sub={`累计 ${fmtSize(upTotal)}`} accentGreen={true} />
-        <KpiCard label="ACTIVE // 活跃连接" value={connections.length} sub="当前并发隧道" accentGreen={false} />
-        <KpiCard label="LOGS // 日志缓冲" value={logs.length} sub="内核实时输出" accentGreen={true} />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5 mb-5">
+        <KpiCard
+          label="DOWNLINK // 实时下行"
+          value={fmtSpeed(down)}
+          sub={`累计 ${fmtSize(downTotal)}。`}
+        />
+        <KpiCard
+          label="UPLINK // 实时上行"
+          value={fmtSpeed(up)}
+          accentGreen
+          sub={`累计 ${fmtSize(upTotal)}。`}
+        />
+        <KpiCard
+          label="ACTIVE // 活跃连接"
+          value={String(connections.length).padStart(2, '0')}
+          sub="当前并发代理隧道。"
+        />
+        <KpiCard
+          label="LOGS // 日志缓冲"
+          value={String(logs.length).padStart(2, '0')}
+          accentGreen
+          sub="内核实时输出条数。"
+        />
       </div>
 
-      <Panel idx="01" title="CONNECTIONS // 活跃连接列表" tag={`${filteredConns.length} / ${connections.length}`}>
-        <div className="flex flex-col gap-3">
-          <div className="relative max-w-[380px]">
-            <input
-              className="ef-input w-full pr-8"
-              value={connSearch}
-              onChange={e => setConnSearch(e.target.value)}
-              placeholder="按目标域名、IP、链路或规则筛选"
-            />
-            {connSearch && (
-              <button
-                type="button"
-                onClick={() => setConnSearch('')}
-                aria-label="清空搜索"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] px-1 cursor-pointer bg-transparent border-0"
-              >
-                ✕
-              </button>
-            )}
-          </div>
-
-          {filteredConns.length === 0 ? (
-            <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
-              {connections.length === 0 ? '当前无活跃连接。' : '当前筛选无匹配连接。'}
+      <div className="flex flex-col gap-5">
+        <Panel
+          idx="01"
+          title="CONNECTIONS // 活跃连接列表"
+          tag={`${filteredConns.length} / ${connections.length}`}
+          tagTone={connections.length > 0 ? 'ok' : ''}
+        >
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center max-w-[420px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
+              <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
+                FILTER &gt;
+              </span>
+              <input
+                type="text"
+                className="flex-1 min-w-0 py-2 pr-2 border-0 bg-transparent text-[var(--text)] text-[13.5px] outline-none"
+                value={connSearch}
+                onChange={e => setConnSearch(e.target.value)}
+                placeholder="按目标域名、IP、链路或规则筛选"
+              />
+              {connSearch && (
+                <button
+                  type="button"
+                  onClick={() => setConnSearch('')}
+                  aria-label="清空搜索"
+                  className="px-2.5 py-2 text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold cursor-pointer bg-transparent border-0 shrink-0"
+                >
+                  ✕
+                </button>
+              )}
             </div>
-          ) : (
-            <div className="overflow-x-auto border border-[var(--border)]">
-              <table className="w-full border-collapse text-[12px]">
-                <thead>
-                  <tr className="bg-[var(--surface-2)] border-b border-[var(--border)] text-left ef-mono text-[11px] text-[var(--text-3)]">
-                    <th className="py-2 px-3">目标主机</th>
-                    <th className="py-2 px-3">策略链路</th>
-                    <th className="py-2 px-3">来源 / 协议</th>
-                    <th className="py-2 px-3">上行 / 下行</th>
-                    <th className="py-2 px-3 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredConns.map(c => {
-                    const host = c.metadata?.host || c.metadata?.destinationIP || '-';
-                    const port = c.metadata?.destinationPort ? `:${c.metadata.destinationPort}` : '';
-                    return (
-                      <tr key={c.id} className="border-b border-[var(--border)] hover:bg-[var(--surface-2)]/60">
-                        <td className="py-2 px-3 ef-mono font-bold text-[var(--text)] max-w-[260px] truncate">
-                          {host}
-                          {port}
-                        </td>
-                        <td className="py-2 px-3 text-[var(--text-2)] max-w-[240px] truncate">
-                          {(c.chains || []).slice().reverse().join(' → ')}
-                        </td>
-                        <td className="py-2 px-3 ef-mono text-[var(--text-3)]">
-                          {c.metadata?.sourceIP || '-'} · {(c.metadata?.network || '').toUpperCase()} {c.metadata?.type || ''}
-                        </td>
-                        <td className="py-2 px-3 ef-mono text-[var(--text-2)] whitespace-nowrap">
-                          ↑ {fmtSize(c.upload)} / ↓ {fmtSize(c.download)}
-                        </td>
-                        <td className="py-2 px-3 text-right">
-                          <Button size="sm" variant="danger" onClick={() => void handleCloseOne(c.id)}>
-                            断开
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </Panel>
 
-      <Panel idx="02" title="KERNEL LOGS // mihomo 运行日志" tag={`${filteredLogs.length} LINES`}>
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <OptionGroup
-              value={logLevel}
-              onChange={setLogLevel}
-              options={[
-                { value: 'ALL', label: '全部级别' },
-                { value: 'info', label: 'INFO' },
-                { value: 'warning', label: 'WARN' },
-                { value: 'error', label: 'ERROR' },
-              ]}
-            />
-            <Button size="sm" onClick={() => void handleClearLogs()}>
-              清空日志
-            </Button>
-          </div>
-          <div className="p-3 border border-[var(--border-strong)] bg-[var(--surface)] ef-mono text-[11.5px] leading-relaxed max-h-[340px] overflow-y-auto flex flex-col gap-1">
-            {filteredLogs.length === 0 ? (
-              <div className="text-[var(--text-3)] py-4 text-center">暂无日志记录。</div>
-            ) : (
-              filteredLogs
-                .slice()
-                .reverse()
-                .map((l, idx) => (
-                  <div key={`${l.time}-${idx}`} className="break-all">
-                    <span className="text-[var(--text-3)] mr-2">[{l.time}]</span>
-                    <span
-                      className={
-                        l.level === 'error'
-                          ? 'text-[var(--err)]'
-                          : l.level === 'warning'
-                            ? 'text-[var(--warn)]'
-                            : 'text-[var(--text-2)]'
-                      }
-                    >
-                      {l.payload}
-                    </span>
+            {filteredConns.length === 0 ? (
+              <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
+                {connections.length === 0 ? (
+                  '当前无活跃连接。'
+                ) : (
+                  <div className="flex flex-col items-center gap-2">
+                    <span>当前筛选无匹配连接。</span>
+                    <Button size="sm" onClick={() => setConnSearch('')}>
+                      重置筛选
+                    </Button>
                   </div>
-                ))
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-[var(--border)]">
+                <table className="w-full border-collapse text-[12px]">
+                  <thead>
+                    <tr className="bg-[var(--surface-2)] border-b border-[var(--border)] text-left ef-mono text-[11px] text-[var(--text-3)]">
+                      <th className="py-2 px-3">目标主机</th>
+                      <th className="py-2 px-3">策略链路</th>
+                      <th className="py-2 px-3">来源 / 协议</th>
+                      <th className="py-2 px-3">上行 / 下行</th>
+                      <th className="py-2 px-3 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredConns.map(c => {
+                      const host = c.metadata?.host || c.metadata?.destinationIP || '-';
+                      const port = c.metadata?.destinationPort ? `:${c.metadata.destinationPort}` : '';
+                      return (
+                        <tr
+                          key={c.id}
+                          className="border-b border-[var(--border)] transition-colors hover:bg-[var(--surface-2)]/60"
+                        >
+                          <td className="py-2 px-3 ef-mono font-bold text-[var(--text)] max-w-[260px] truncate">
+                            {host}
+                            {port}
+                          </td>
+                          <td className="py-2 px-3 text-[var(--text-2)] max-w-[240px] truncate">
+                            {(c.chains || []).slice().reverse().join(' → ')}
+                          </td>
+                          <td className="py-2 px-3 ef-mono text-[var(--text-3)]">
+                            {c.metadata?.sourceIP || '-'} · {(c.metadata?.network || '').toUpperCase()}{' '}
+                            {c.metadata?.type || ''}
+                          </td>
+                          <td className="py-2 px-3 ef-mono text-[var(--text-2)] whitespace-nowrap">
+                            ↑ {fmtSize(c.upload)} / ↓ {fmtSize(c.download)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <Button size="sm" variant="danger" onClick={() => void handleCloseOne(c.id)}>
+                              断开
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
-        </div>
-      </Panel>
-    </div>
+        </Panel>
+
+        <Panel idx="02" title="KERNEL LOGS // mihomo 运行日志" tag={`${filteredLogs.length} LINES`}>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <OptionGroup
+                value={logLevel}
+                onChange={setLogLevel}
+                options={[
+                  { value: 'ALL', label: '全部级别' },
+                  { value: 'info', label: 'INFO' },
+                  { value: 'warning', label: 'WARN' },
+                  { value: 'error', label: 'ERROR' },
+                ]}
+              />
+              <Button size="sm" onClick={() => void handleClearLogs()}>
+                清空日志
+              </Button>
+            </div>
+            <div className="p-3 border border-[var(--border-strong)] bg-[var(--surface)] ef-mono text-[11.5px] leading-relaxed max-h-[340px] overflow-y-auto flex flex-col gap-1">
+              {filteredLogs.length === 0 ? (
+                <div className="text-[var(--text-3)] py-4 text-center">暂无日志记录。</div>
+              ) : (
+                filteredLogs
+                  .slice()
+                  .reverse()
+                  .map((l, idx) => (
+                    <div key={`${l.time}-${idx}`} className="break-all">
+                      <span className="text-[var(--text-3)] mr-2">[{l.time}]</span>
+                      <span
+                        className={
+                          l.level === 'error'
+                            ? 'text-[var(--danger)]'
+                            : l.level === 'warning'
+                              ? 'text-[var(--warn)]'
+                              : 'text-[var(--text-2)]'
+                        }
+                      >
+                        {l.payload}
+                      </span>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+        </Panel>
+      </div>
+    </section>
   );
 }

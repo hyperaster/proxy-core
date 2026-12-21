@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { BackupItem, CoreSettings, ProcessStatus, UiSettings, UserInfo } from '../../api/types';
 import { Button, Field, HeroBanner, OptionGroup, Panel, PrefRow, Switch, useDialog, useToast } from '../../components/endfield';
@@ -12,10 +12,12 @@ interface SettingsPageProps {
 
 export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout }: SettingsPageProps) {
   const { toast } = useToast();
-  const { confirm } = useDialog();
+  const { confirm, prompt } = useDialog();
 
   const [core, setCore] = useState<CoreSettings | null>(null);
+  const [savedCore, setSavedCore] = useState<CoreSettings | null>(null);
   const [ui, setUi] = useState<UiSettings | null>(null);
+  const [savedUi, setSavedUi] = useState<UiSettings | null>(null);
   const [proc, setProc] = useState<ProcessStatus | null>(null);
   const [backups, setBackups] = useState<BackupItem[]>([]);
   const [rawYaml, setRawYaml] = useState('');
@@ -29,13 +31,15 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [newUserName, setNewUserName] = useState('');
   const [newUserPw, setNewUserPw] = useState('');
-  const [newUserAdmin, setNewUserAdmin] = useState(false);
+  const [newUserRole, setNewUserRole] = useState<'member' | 'admin'>('member');
 
   const loadAll = useCallback(async () => {
     try {
       const [st, raw] = await Promise.all([proxyApi.getSettings(), proxyApi.getRawConfig()]);
       setCore(st.core);
+      setSavedCore(st.core);
       setUi(st.ui);
+      setSavedUi(st.ui);
       setProc(st.process);
       setBackups(st.backups || []);
       setRawYaml(raw.raw || '');
@@ -52,6 +56,22 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const settingsDirty = useMemo(() => {
+    if (!core || !savedCore || !ui || !savedUi) return false;
+    return JSON.stringify(core) !== JSON.stringify(savedCore) || JSON.stringify(ui) !== JSON.stringify(savedUi);
+  }, [core, savedCore, ui, savedUi]);
+
+  // Warn before closing tab with unsaved settings or raw YAML edits
+  useEffect(() => {
+    if (!settingsDirty && !rawDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [settingsDirty, rawDirty]);
 
   const handleSaveSettings = async () => {
     if (!core || !ui) return;
@@ -132,12 +152,30 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await proxyApi.createUser(newUserName.trim(), newUserPw, newUserAdmin);
+      await proxyApi.createUser(newUserName.trim(), newUserPw, newUserRole === 'admin');
       setNewUserName('');
       setNewUserPw('');
-      setNewUserAdmin(false);
+      setNewUserRole('member');
       toast('账号已创建');
       await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleResetUserPassword = async (u: UserInfo) => {
+    const nextPwd = await prompt({
+      title: `重置账号「${u.username}」密码`,
+      message: '密码长度不少于 6 位字符，重置后该账号旧会话将立即失效。',
+      label: 'NEW PASSWORD // 新密码',
+      password: true,
+      confirmLabel: '确认重置',
+      validate: v => (v.length < 6 ? '密码长度至少为 6 位' : null),
+    });
+    if (!nextPwd) return;
+    try {
+      await proxyApi.updateUser(u.id, { password: nextPwd });
+      toast(`已重置账号 ${u.username} 的登录密码`);
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
@@ -161,25 +199,32 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
-        kicker="PROXY HUB // CORE & SECURITY"
+        kicker="SECTOR 04 // CORE & SECURITY"
         title="SETTINGS // 核心设置与配置"
         desc="调整 mihomo 全局网络参数、配置复制代理地址的主机名、直接编辑原始 YAML 或管理控制台账号。"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
+          <>
             {user.is_admin && proc?.managed && (
               <Button variant="danger" onClick={() => void handleRestartCore()}>
                 重启 mihomo 内核
               </Button>
             )}
-            <Button onClick={onLogout}>退出登录</Button>
-          </div>
+            <Button variant="outline" onClick={onLogout}>
+              退出登录
+            </Button>
+          </>
         }
       />
 
       {core && ui && (
-        <Panel idx="01" title="RUNTIME & UI // 运行参数与偏好" tag={proc?.running ? `PID ${proc.pid}` : 'CONFIG'}>
+        <Panel
+          idx="01"
+          title="RUNTIME & UI // 运行参数与偏好"
+          tag={settingsDirty ? 'UNSAVED' : proc?.running ? `PID ${proc.pid}` : 'CONFIG'}
+          tagTone={settingsDirty ? 'warn' : proc?.running ? 'ok' : ''}
+        >
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
               <PrefRow
@@ -287,9 +332,12 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
               />
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="ef-mono text-[11px] text-[var(--text-3)]">
+                {settingsDirty ? '存在未保存的参数修改。' : '当前运行参数已同步。'}
+              </span>
               <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
-                {savingSettings ? '保存中...' : '保存参数并应用'}
+                {savingSettings ? '保存中...' : settingsDirty ? '保存参数并应用 *' : '保存参数并应用'}
               </Button>
             </div>
           </div>
@@ -297,7 +345,12 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
       )}
 
       {user.is_admin && (
-        <Panel idx="02" title="CONFIG.YAML // 原始配置与历史快照" tag={rawDirty ? 'UNSAVED' : `${backups.length} BACKUPS`}>
+        <Panel
+          idx="02"
+          title="CONFIG.YAML // 原始配置与历史快照"
+          tag={rawDirty ? 'UNSAVED' : `${backups.length} BACKUPS`}
+          tagTone={rawDirty ? 'warn' : ''}
+        >
           <div className="flex flex-col gap-3">
             <textarea
               className="ef-input w-full ef-mono text-[12px] leading-relaxed min-h-[280px] resize-y"
@@ -313,7 +366,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
                 保存前将自动校验 YAML 语法与端口冲突，并留存历史快照。
               </span>
               <Button variant="accent" onClick={() => void handleSaveRaw()} disabled={savingRaw}>
-                {savingRaw ? '校验并保存...' : '保存原始配置并热重载'}
+                {savingRaw ? '校验并保存...' : rawDirty ? '保存原始配置并热重载 *' : '保存原始配置并热重载'}
               </Button>
             </div>
 
@@ -344,7 +397,12 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
         </Panel>
       )}
 
-      <Panel idx="03" title="SECURITY // 账号与访问安全" tag={user.is_admin ? 'ADMIN' : 'OPERATOR'}>
+      <Panel
+        idx="03"
+        title="SECURITY // 账号与访问安全"
+        tag={user.is_admin ? 'ADMIN' : 'OPERATOR'}
+        tagTone="ok"
+      >
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
           <form onSubmit={handleChangePassword} className="flex flex-col gap-3">
             <div className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">PASSWORD // 修改当前账号密码</div>
@@ -378,19 +436,24 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
                 {users.map(u => (
                   <div
                     key={u.id}
-                    className="px-3 py-2 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2"
+                    className="px-3 py-2 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2 flex-wrap"
                   >
                     <div className="flex items-center gap-2">
                       <span className="text-[13px] font-bold text-[var(--text)]">{u.username}</span>
-                      <span className="ef-mono text-[10.5px] px-1.5 py-0.5 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-3)]">
-                        {u.is_admin ? 'ADMIN' : 'USER'}
+                      <span className={`ef-tag ${u.is_admin ? 'accent' : ''}`}>
+                        {u.is_admin ? 'ADMIN' : 'MEMBER'}
                       </span>
                     </div>
-                    {u.id !== user.id && (
-                      <Button size="sm" variant="danger" onClick={() => void handleDeleteUser(u)}>
-                        删除
+                    <div className="flex items-center gap-1.5">
+                      <Button size="sm" onClick={() => void handleResetUserPassword(u)}>
+                        重置密码
                       </Button>
-                    )}
+                      {u.id !== user.id && (
+                        <Button size="sm" variant="danger" onClick={() => void handleDeleteUser(u)}>
+                          删除
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -411,11 +474,15 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
                     required
                   />
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Switch checked={newUserAdmin} onCheckedChange={setNewUserAdmin} />
-                    <span className="text-[12.5px] text-[var(--text-2)]">授予管理员权限</span>
-                  </div>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <OptionGroup
+                    value={newUserRole}
+                    onChange={v => setNewUserRole(v as 'member' | 'admin')}
+                    options={[
+                      { value: 'member', label: '普通成员' },
+                      { value: 'admin', label: '管理员' },
+                    ]}
+                  />
                   <Button type="submit">创建账号</Button>
                 </div>
               </form>
@@ -423,6 +490,6 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
           )}
         </div>
       </Panel>
-    </div>
+    </section>
   );
 }
