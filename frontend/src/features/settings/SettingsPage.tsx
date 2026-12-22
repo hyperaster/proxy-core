@@ -12,7 +12,7 @@ interface SettingsPageProps {
 
 export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout }: SettingsPageProps) {
   const { toast } = useToast();
-  const { confirm, prompt } = useDialog();
+  const { confirm } = useDialog();
 
   const [core, setCore] = useState<CoreSettings | null>(null);
   const [savedCore, setSavedCore] = useState<CoreSettings | null>(null);
@@ -25,13 +25,9 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingRaw, setSavingRaw] = useState(false);
 
-  // Password & accounts
+  // Admin account password
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
-  const [users, setUsers] = useState<UserInfo[]>([]);
-  const [newUserName, setNewUserName] = useState('');
-  const [newUserPw, setNewUserPw] = useState('');
-  const [newUserRole, setNewUserRole] = useState<'member' | 'admin'>('member');
 
   const loadAll = useCallback(async () => {
     try {
@@ -44,14 +40,10 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
       setBackups(st.backups || []);
       setRawYaml(raw.raw || '');
       setRawDirty(false);
-      if (user.is_admin) {
-        const ures = await proxyApi.listUsers();
-        setUsers(ures.users || []);
-      }
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
-  }, [toast, user.is_admin]);
+  }, [toast]);
 
   useEffect(() => {
     void loadAll();
@@ -149,70 +141,33 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
     }
   };
 
-  const handleCreateUser = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await proxyApi.createUser(newUserName.trim(), newUserPw, newUserRole === 'admin');
-      setNewUserName('');
-      setNewUserPw('');
-      setNewUserRole('member');
-      toast('账号已创建');
-      await loadAll();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleResetUserPassword = async (u: UserInfo) => {
-    const nextPwd = await prompt({
-      title: `重置账号「${u.username}」密码`,
-      message: '密码长度不少于 6 位字符，重置后该账号旧会话将立即失效。',
-      label: 'NEW PASSWORD // 新密码',
-      password: true,
-      confirmLabel: '确认重置',
-      validate: v => (v.length < 6 ? '密码长度至少为 6 位' : null),
-    });
-    if (!nextPwd) return;
-    try {
-      await proxyApi.updateUser(u.id, { password: nextPwd });
-      toast(`已重置账号 ${u.username} 的登录密码`);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleDeleteUser = async (u: UserInfo) => {
-    const ok = await confirm({
-      title: `删除账号「${u.username}」`,
-      message: '删除后该账号将无法继续登录控制台，操作不可恢复。',
-      confirmLabel: '确认删除',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await proxyApi.deleteUser(u.id);
-      toast(`已删除账号 ${u.username}`);
-      await loadAll();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
-        kicker="SECTOR 04 // CORE & SECURITY"
-        title="SETTINGS // 核心设置与配置"
-        desc="调整 mihomo 全局网络参数、配置复制代理地址的主机名、直接编辑原始 YAML 或管理控制台账号。"
+        kicker="SECTOR 04 // SYSTEM & CORE CONTROL"
+        title="SYSTEM // 核心与系统设置"
+        desc="调整 mihomo 全局网络参数、配置复制代理地址的主机名、编辑原始 YAML 与管理员账号安全。"
         actions={
           <>
-            {user.is_admin && proc?.managed && (
-              <Button variant="danger" onClick={() => void handleRestartCore()}>
-                重启 mihomo 内核
+            {proc?.managed && (
+              <Button variant="outline" onClick={() => void handleRestartCore()}>
+                ↻ 重启 mihomo 内核
               </Button>
             )}
-            <Button variant="outline" onClick={onLogout}>
-              退出登录
+            <Button
+              variant="danger"
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: '退出当前登录',
+                    message: '退出后需重新输入账号密码才能继续使用。',
+                    confirmLabel: '确认退出',
+                  })
+                )
+                  onLogout();
+              }}
+            >
+              退出当前登录
             </Button>
           </>
         }
@@ -337,157 +292,98 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
                 {settingsDirty ? '存在未保存的参数修改。' : '当前运行参数已同步。'}
               </span>
               <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
-                {savingSettings ? '保存中...' : settingsDirty ? '保存参数并应用 *' : '保存参数并应用'}
+                {savingSettings ? '保存中...' : settingsDirty ? '保存参数并应用 · 有未保存改动' : '保存参数并应用'}
               </Button>
             </div>
-          </div>
-        </Panel>
-      )}
-
-      {user.is_admin && (
-        <Panel
-          idx="02"
-          title="CONFIG.YAML // 原始配置与历史快照"
-          tag={rawDirty ? 'UNSAVED' : `${backups.length} BACKUPS`}
-          tagTone={rawDirty ? 'warn' : ''}
-        >
-          <div className="flex flex-col gap-3">
-            <textarea
-              className="ef-input w-full ef-mono text-[12px] leading-relaxed min-h-[280px] resize-y"
-              value={rawYaml}
-              onChange={e => {
-                setRawYaml(e.target.value);
-                setRawDirty(true);
-              }}
-              spellCheck={false}
-            />
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-[12px] text-[var(--text-3)]">
-                保存前将自动校验 YAML 语法与端口冲突，并留存历史快照。
-              </span>
-              <Button variant="accent" onClick={() => void handleSaveRaw()} disabled={savingRaw}>
-                {savingRaw ? '校验并保存...' : rawDirty ? '保存原始配置并热重载 *' : '保存原始配置并热重载'}
-              </Button>
-            </div>
-
-            {backups.length > 0 && (
-              <div className="pt-3 border-t border-[var(--border)] flex flex-col gap-2">
-                <div className="ef-mono text-[11px] font-bold text-[var(--text-3)]">AUTO BACKUPS // 最近快照</div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {backups.slice(0, 6).map(b => (
-                    <div
-                      key={b.name}
-                      className="px-3 py-2 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="ef-mono text-[11.5px] font-bold text-[var(--text)] truncate">{b.name}</div>
-                        <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
-                          {b.modified_at} · {b.size} B
-                        </div>
-                      </div>
-                      <Button size="sm" onClick={() => void handleRestore(b)}>
-                        恢复
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </Panel>
       )}
 
       <Panel
+        idx="02"
+        title="CONFIG.YAML // 原始配置与历史快照"
+        tag={rawDirty ? 'UNSAVED' : `${backups.length} BACKUPS`}
+        tagTone={rawDirty ? 'warn' : ''}
+      >
+        <div className="flex flex-col gap-3">
+          <textarea
+            className="ef-input w-full ef-mono text-[12px] leading-relaxed min-h-[280px] resize-y"
+            value={rawYaml}
+            onChange={e => {
+              setRawYaml(e.target.value);
+              setRawDirty(true);
+            }}
+            spellCheck={false}
+          />
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[12px] text-[var(--text-3)]">
+              保存前将自动校验 YAML 语法与端口冲突，并留存历史快照。
+            </span>
+            <Button variant="accent" onClick={() => void handleSaveRaw()} disabled={savingRaw}>
+              {savingRaw ? '校验并保存...' : rawDirty ? '保存原始配置并热重载 · 有未保存改动' : '保存原始配置并热重载'}
+            </Button>
+          </div>
+
+          {backups.length > 0 && (
+            <div className="pt-3 border-t border-[var(--border)] flex flex-col gap-2">
+              <div className="ef-mono text-[11px] font-bold text-[var(--text-3)]">AUTO BACKUPS // 最近快照</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {backups.slice(0, 6).map(b => (
+                  <div
+                    key={b.name}
+                    className="px-3 py-2 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="ef-mono text-[11.5px] font-bold text-[var(--text)] truncate">{b.name}</div>
+                      <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
+                        {b.modified_at} · {b.size} B
+                      </div>
+                    </div>
+                    <Button size="sm" onClick={() => void handleRestore(b)}>
+                      恢复
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel
         idx="03"
-        title="SECURITY // 账号与访问安全"
-        tag={user.is_admin ? 'ADMIN' : 'OPERATOR'}
+        title="ACCOUNT // 管理员账号安全"
+        tag={`${user.username} · ADMIN`}
         tagTone="ok"
       >
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-          <form onSubmit={handleChangePassword} className="flex flex-col gap-3">
-            <div className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">PASSWORD // 修改当前账号密码</div>
+        <div className="flex flex-col gap-2.5">
+          <div className="text-[13px] font-extrabold text-[var(--text)] border-l-[3px] border-l-[var(--accent-ui)] pl-2.5">
+            修改管理员密码
+          </div>
+          <form onSubmit={handleChangePassword} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <Field
-              label="CURRENT PASSWORD // 当前密码"
+              label="当前密码"
               passwordToggle
+              autoComplete="current-password"
               value={curPw}
               onChange={e => setCurPw(e.target.value)}
               required
             />
             <Field
-              label="NEW PASSWORD // 新密码"
+              label="新密码（至少 6 位）"
               passwordToggle
+              autoComplete="new-password"
               value={newPw}
               onChange={e => setNewPw(e.target.value)}
               minLength={6}
-              hint="密码长度不少于 6 位字符。"
               required
             />
             <div>
               <Button type="submit" variant="accent">
-                更新登录密码
+                保存新密码
               </Button>
             </div>
           </form>
-
-          {user.is_admin && (
-            <div className="flex flex-col gap-3">
-              <div className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">ACCOUNTS // 控制台账号列表</div>
-              <div className="flex flex-col gap-1.5">
-                {users.map(u => (
-                  <div
-                    key={u.id}
-                    className="px-3 py-2 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2 flex-wrap"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-bold text-[var(--text)]">{u.username}</span>
-                      <span className={`ef-tag ${u.is_admin ? 'accent' : ''}`}>
-                        {u.is_admin ? 'ADMIN' : 'MEMBER'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Button size="sm" onClick={() => void handleResetUserPassword(u)}>
-                        重置密码
-                      </Button>
-                      {u.id !== user.id && (
-                        <Button size="sm" variant="danger" onClick={() => void handleDeleteUser(u)}>
-                          删除
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <form onSubmit={handleCreateUser} className="pt-3 border-t border-[var(--border)] flex flex-col gap-2.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <Field
-                    label="NEW USER // 新增账号"
-                    value={newUserName}
-                    onChange={e => setNewUserName(e.target.value)}
-                    required
-                  />
-                  <Field
-                    label="PASSWORD // 初始密码"
-                    passwordToggle
-                    value={newUserPw}
-                    onChange={e => setNewUserPw(e.target.value)}
-                    minLength={6}
-                    required
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <OptionGroup
-                    value={newUserRole}
-                    onChange={v => setNewUserRole(v as 'member' | 'admin')}
-                    options={[
-                      { value: 'member', label: '普通成员' },
-                      { value: 'admin', label: '管理员' },
-                    ]}
-                  />
-                  <Button type="submit">创建账号</Button>
-                </div>
-              </form>
-            </div>
-          )}
         </div>
       </Panel>
     </section>

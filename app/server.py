@@ -14,7 +14,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -395,47 +395,6 @@ def create_server(
                         {"ok": True, "user": store.get_user_by_id(user["id"]), "token": tok},
                         {"Set-Cookie": auth.build_set_cookie(tok)},
                     )
-                    return
-
-                # ==================== Users Management ====================
-                if path == "/api/users" and method == "GET":
-                    if not self._require_admin():
-                        return
-                    self._send_json(200, {"users": store.list_users()})
-                    return
-
-                if path == "/api/users" and method == "POST":
-                    if not self._require_admin():
-                        return
-                    body = self._read_json()
-                    uname = str(body.get("username") or "").strip()
-                    pwd = str(body.get("password") or "")
-                    is_admin = bool(body.get("is_admin", False))
-                    user = store.create_user(uname, hash_password(pwd), is_admin=is_admin)
-                    self._send_json(200, {"user": user})
-                    return
-
-                if path.startswith("/api/users/") and method in ("PATCH", "DELETE"):
-                    admin = self._require_admin()
-                    if not admin:
-                        return
-                    uid = int(path.split("/api/users/", 1)[1].strip("/"))
-                    if method == "DELETE":
-                        if uid == int(admin["id"]):
-                            self._send_json(400, {"error": "不可删除当前登录账号"})
-                            return
-                        store.delete_user(uid)
-                        self._send_json(200, {"deleted": True})
-                        return
-                    body = self._read_json()
-                    pw_hash = hash_password(str(body["password"])) if body.get("password") else None
-                    store.update_user(
-                        uid,
-                        username=body.get("username"),
-                        password_hash=pw_hash,
-                        is_admin=body.get("is_admin"),
-                    )
-                    self._send_json(200, {"user": store.get_user_by_id(uid)})
                     return
 
                 # ==================== Authenticated Proxy Hub APIs ====================

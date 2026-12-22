@@ -270,14 +270,14 @@ export function ProvidersPage({
                           onClick={() => void handleRefreshProvider(p.name)}
                           disabled={busyProvider === p.name || !mihomoOnline}
                         >
-                          {busyProvider === p.name ? '处理中' : '更新订阅'}
+                          {busyProvider === p.name ? '处理中...' : '↻ 更新订阅'}
                         </Button>
                         <Button
                           size="sm"
                           onClick={() => void handleHealthcheck(p.name)}
                           disabled={busyProvider === p.name || !mihomoOnline}
                         >
-                          全量测速
+                          ▶ 全量测速
                         </Button>
                         <Button size="sm" onClick={() => openEdit(p)}>
                           编辑

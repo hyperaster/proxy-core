@@ -25,10 +25,10 @@ function readInitialTab(): TabId {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'groups', idx: '01', cn: '策略与端口', mobileCn: '端口', en: 'GROUPS', crumb: '01 // 策略与端口 GROUPS' },
-  { id: 'providers', idx: '02', cn: '订阅与节点', mobileCn: '订阅', en: 'PROVIDERS', crumb: '02 // 订阅与节点 PROVIDERS' },
-  { id: 'traffic', idx: '03', cn: '连接与流量', mobileCn: '流量', en: 'TRAFFIC', crumb: '03 // 连接与流量 TRAFFIC' },
-  { id: 'settings', idx: '04', cn: '核心设置', mobileCn: '设置', en: 'SETTINGS', crumb: '04 // 核心设置 SETTINGS' },
+  { id: 'groups', idx: '01', cn: '策略分流', mobileCn: '策略', en: 'GROUPS', crumb: '01 // 策略分流 GROUPS' },
+  { id: 'providers', idx: '02', cn: '订阅节点', mobileCn: '订阅', en: 'PROVIDERS', crumb: '02 // 订阅节点 PROVIDERS' },
+  { id: 'traffic', idx: '03', cn: '连接流量', mobileCn: '流量', en: 'TRAFFIC', crumb: '03 // 连接流量 TRAFFIC' },
+  { id: 'settings', idx: '04', cn: '系统设置', mobileCn: '设置', en: 'SETTINGS', crumb: '04 // 系统设置 SETTINGS' },
 ];
 
 const SYS_META = [
@@ -115,7 +115,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="v0.1.0"
+      brandVersion="v0.1.1"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}

@@ -163,7 +163,7 @@ export function GroupsPage({
               {reloading ? '重载中...' : '↻ 热重载内核'}
             </Button>
             <Button variant="outline" onClick={() => void onRefresh()}>
-              刷新状态
+              ↻ 刷新状态
             </Button>
           </>
         }
@@ -264,15 +264,15 @@ export function GroupsPage({
                     </div>
 
                     <div className="relative z-[1] flex items-center gap-1.5 shrink-0">
+                      <Button size="sm" variant="accent" onClick={() => onEditGroup(g)}>
+                        ⚙ 参数配置
+                      </Button>
                       <Button
                         size="sm"
                         onClick={() => void handleTestDelay(g)}
                         disabled={testingGroup === g.name || !overview?.mihomo_online}
                       >
-                        {testingGroup === g.name ? '测速中' : '测速'}
-                      </Button>
-                      <Button size="sm" variant="accent" onClick={() => onEditGroup(g)}>
-                        参数配置
+                        {testingGroup === g.name ? '测速中...' : '▶ 测速'}
                       </Button>
                       <Button size="sm" variant="danger" onClick={() => void handleDeleteGroup(g)}>
                         删除

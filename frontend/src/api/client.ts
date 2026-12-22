@@ -62,19 +62,6 @@ export const proxyApi = {
       body: JSON.stringify({ current_password, new_password }),
     }),
 
-  listUsers: () => req<{ users: UserInfo[] }>('/api/users'),
-  createUser: (username: string, password: string, is_admin: boolean) =>
-    req<{ user: UserInfo }>('/api/users', {
-      method: 'POST',
-      body: JSON.stringify({ username, password, is_admin }),
-    }),
-  updateUser: (id: number, patch: { username?: string; password?: string; is_admin?: boolean }) =>
-    req<{ user: UserInfo }>(`/api/users/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
-  deleteUser: (id: number) => req<{ deleted: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
-
   overview: () => req<OverviewResponse>('/api/overview'),
 
   createGroup: (payload: Partial<ProxyGroupItem>) =>
