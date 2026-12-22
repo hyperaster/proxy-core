@@ -393,7 +393,7 @@ export function GroupComposerModal({
           </div>
         </div>
 
-        {groupType !== 'select' && (
+        {(groupType === 'url-test' || groupType === 'load-balance') && (
           <div className="ef-anim-fade flex flex-col gap-2.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
             {groupType === 'url-test' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -421,9 +421,6 @@ export function GroupComposerModal({
                 />
               </div>
             )}
-            <div className="ef-mono text-[11px] text-[var(--text-3)]">
-              测速探测地址与测速间隔统一使用「系统设置」中的全局配置（当前：{globalTestUrl} · {globalTestInterval}s）。
-            </div>
           </div>
         )}
 
