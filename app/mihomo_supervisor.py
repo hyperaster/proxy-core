@@ -338,7 +338,7 @@ class MihomoSupervisor:
             "PUT",
             "/configs?force=true",
             {"path": self.cfg_mgr.config_path},
-            timeout=15.0,
+            timeout=30.0,
             endpoint_override=endpoint_override,
         )
 

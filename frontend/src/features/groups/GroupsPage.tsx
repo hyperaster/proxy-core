@@ -151,7 +151,7 @@ export function GroupsPage({
       message:
         g.listeners.length > 0
           ? `该策略组当前绑定了 ${g.listeners.length} 个代理端口，删除时将同步移除这些入站规则并热重载内核。`
-          : '将从 config.yaml 中移除该策略组并触发热重载，确认继续？',
+          : '将从 CONFIG.YAML 中移除该策略组并触发热重载，确认继续？',
       confirmLabel: '确认删除',
       danger: true,
     });
@@ -225,7 +225,7 @@ export function GroupsPage({
               ? { fontSize: '20px' }
               : { fontSize: '20px', color: 'var(--warn)' }
           }
-          sub={overview?.mihomo_version ? `MIHOMO ${overview.mihomo_version}` : '等待内核就绪。'}
+          sub={overview?.mihomo_version ? `MIHOMO ${overview.mihomo_version.toUpperCase()}` : '等待内核就绪。'}
         />
       </div>
 
@@ -267,6 +267,9 @@ export function GroupsPage({
                         <span className="ef-tag accent">
                           {STRATEGY_LABELS[g.type] || g.type.toUpperCase()}
                         </span>
+                        <span className={`ef-tag ${g.cn_direct ? 'ok' : ''}`}>
+                          {g.cn_direct ? 'CN 直连' : '全局代理'}
+                        </span>
                         <span className="ef-tag">
                           {g.selection_mode === 'manual' ? '精确勾选' : '正则筛选'} ·{' '}
                           {nodeList.length || g.selected_nodes.length} 节点
@@ -287,7 +290,7 @@ export function GroupsPage({
                                   : 'text-[var(--danger)]'
                             }`}
                           >
-                            {activeDelay}ms
+                            {activeDelay} MS
                           </span>
                         )}
                       </div>
@@ -344,7 +347,12 @@ export function GroupsPage({
                                   {uri}
                                 </span>
                               </div>
-                              <Button size="sm" onClick={() => void copyText(uri, li.type.toUpperCase())}>
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  void copyText(uri, li.type === 'socks' ? 'SOCKS5' : li.type.toUpperCase())
+                                }
+                              >
                                 复制地址
                               </Button>
                             </div>
@@ -407,7 +415,7 @@ export function GroupsPage({
                                           : 'text-[var(--danger)]'
                                 }`}
                               >
-                                {delayVal == null ? '--' : delayVal === 0 ? 'TIMEOUT' : `${delayVal}ms`}
+                                {delayVal == null ? '--' : delayVal === 0 ? 'TIMEOUT' : `${delayVal} MS`}
                               </span>
                             </button>
                           );

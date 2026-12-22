@@ -23,11 +23,13 @@ export interface CoreSettings {
   allow_lan: boolean;
   bind_address: string;
   mode: 'rule' | 'global' | 'direct';
-  log_level: 'debug' | 'info' | 'warning' | 'error' | 'silent';
+  log_level?: 'debug' | 'info' | 'warning' | 'error' | 'silent';
   ipv6: boolean;
   unified_delay: boolean;
   tcp_concurrent: boolean;
   external_controller: string;
+  cn_direct: boolean;
+  default_target: string;
 }
 
 export interface UiSettings {
@@ -49,6 +51,7 @@ export interface ListenerItem {
   port: number;
   listen: string;
   proxy: string;
+  rule?: string;
   udp: boolean;
   users: ListenerAuthUser[];
 }
@@ -72,6 +75,7 @@ export interface ProxyGroupItem {
   interval: number;
   tolerance: number;
   strategy: string;
+  cn_direct: boolean;
   listeners: ListenerItem[];
   now: string;
   runtime_nodes: RuntimeNode[];

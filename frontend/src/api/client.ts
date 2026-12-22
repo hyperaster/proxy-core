@@ -140,7 +140,7 @@ export const proxyApi = {
   clearLogs: () => req<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
 
   getSettings: () =>
-    req<{ core: CoreSettings; ui: UiSettings; process: ProcessStatus }>('/api/settings'),
+    req<{ core: CoreSettings; ui: UiSettings; process: ProcessStatus; group_names?: string[] }>('/api/settings'),
   saveSettings: (payload: { core?: Partial<CoreSettings>; ui?: Partial<UiSettings> }) =>
     req<{ core: CoreSettings; ui: UiSettings; reload: ReloadResult }>('/api/settings', {
       method: 'PUT',

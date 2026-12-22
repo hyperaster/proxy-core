@@ -15,6 +15,7 @@ interface DropdownProps {
   size?: 'md' | 'sm';
   className?: string;
   alignCenter?: boolean;
+  active?: boolean;
 }
 
 export function Dropdown({
@@ -25,6 +26,7 @@ export function Dropdown({
   size = 'md',
   className = '',
   alignCenter = false,
+  active = false,
 }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -101,7 +103,12 @@ export function Dropdown({
     };
   }, [open]);
 
-  const btnPad = size === 'sm' ? 'px-2.5 py-1.5 text-[12px] bg-[var(--surface)]' : 'px-3 py-[7px] text-[13px] bg-[var(--surface-2)]';
+  const btnPad = size === 'sm' ? 'px-2.5 py-1.5 text-[12px]' : 'px-3 py-[7px] text-[13px]';
+  const btnTone = active
+    ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)] hover:bg-[var(--accent-ui-hover)] hover:border-[var(--accent-ui-hover)]'
+    : open
+      ? 'border-[var(--accent-ui)] bg-[var(--surface)] text-[var(--text)]'
+      : `${size === 'sm' ? 'bg-[var(--surface)]' : 'bg-[var(--surface-2)]'} border-[var(--border-strong)] text-[var(--text)] hover:border-[var(--accent-ui)] hover:bg-[var(--surface)]`;
 
   return (
     <div className={`relative inline-block min-w-0 ${size === 'sm' ? 'w-auto' : 'w-full'} ${className}`}>
@@ -114,14 +121,16 @@ export function Dropdown({
           e.stopPropagation();
           setOpen(prev => !prev);
         }}
-        className={`w-full flex items-center justify-between gap-2 border font-bold text-left cursor-pointer transition-colors min-w-0 text-[var(--text)] ${btnPad} ${
-          open ? 'border-[var(--accent-ui)] bg-[var(--surface)]' : 'border-[var(--border-strong)] hover:border-[var(--accent-ui)] hover:bg-[var(--surface)]'
-        }`}
+        className={`w-full flex items-center justify-between gap-2 border font-bold text-left cursor-pointer transition-colors min-w-0 ${btnPad} ${btnTone}`}
       >
         <span className="flex-1 min-w-0 truncate">{selected?.label ?? placeholder}</span>
         <span
           className={`ef-mono text-[11px] shrink-0 transition-transform duration-150 ${
-            open ? 'rotate-180 text-[var(--accent-ui)]' : 'text-[var(--text-2)]'
+            active
+              ? `${open ? 'rotate-180 ' : ''}text-[var(--accent-ui-ink)]`
+              : open
+                ? 'rotate-180 text-[var(--accent-ui)]'
+                : 'text-[var(--text-2)]'
           }`}
         >
           ▾

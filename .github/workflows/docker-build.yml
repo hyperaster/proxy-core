@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.2.0)
+        description: Optional release tag (e.g. v0.2.1)
         required: false
-        default: v0.2.0
+        default: v0.2.1
 
 concurrency:
   group: proxy-core-docker-build
@@ -101,12 +101,13 @@ jobs:
           assert st == 200, f'Setup failed: {st} {raw}'
           tok = json.loads(raw)['token']
 
-          # 4. Create group + SOCKS5 & HTTP listeners and verify hot reload
+          # 4. Create group + SOCKS5 & HTTP listeners with cn_direct=True and verify hot reload
           st, raw = req('POST', '/api/groups', {
               'name': 'SMOKE-GROUP',
               'type': 'select',
               'selection_mode': 'manual',
               'selected_nodes': ['DIRECT'],
+              'cn_direct': True,
               'listeners': [
                   {'type': 'socks', 'port': 11081, 'listen': '0.0.0.0', 'udp': True},
                   {'type': 'http', 'port': 11181, 'listen': '0.0.0.0'},
@@ -115,7 +116,20 @@ jobs:
           assert st == 200, f'Create group failed: {st} {raw}'
           res = json.loads(raw)
           assert res['reload']['reloaded'] is True, f'Hot reload failed: {res}'
+          assert res['group']['cn_direct'] is True, f'cn_direct not enabled: {res}'
           assert len(res['group']['listeners']) == 2
+
+          # 4b. Test global cn_direct & default_target via PUT /api/settings
+          st, raw = req('PUT', '/api/settings', {
+              'core': {
+                  'cn_direct': True,
+                  'default_target': 'SMOKE-GROUP',
+              },
+          }, tok=tok)
+          assert st == 200, f'Update global routing failed: {st} {raw}'
+          sres = json.loads(raw)
+          assert sres['core']['cn_direct'] is True and sres['core']['default_target'] == 'SMOKE-GROUP'
+          assert sres['reload']['reloaded'] is True, f'Global routing hot reload failed: {sres}'
 
           # 5. Verify mihomo actually opened SOCKS5 (11081) and HTTP (11181) listener ports inside container
           import subprocess
@@ -158,6 +172,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.0' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.1' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

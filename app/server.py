@@ -14,7 +14,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -656,6 +656,7 @@ def create_server(
                         "core": cfg_mgr.get_core_settings(),
                         "ui": store.get_settings(),
                         "process": supervisor.process_status(),
+                        "group_names": [g["name"] for g in cfg_mgr.list_groups()],
                     })
                     return
 

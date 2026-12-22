@@ -89,6 +89,7 @@ export function GroupComposerModal({
   const [excludeExpr, setExcludeExpr] = useState('');
   const [tolerance, setTolerance] = useState('50');
   const [strategy, setStrategy] = useState('consistent-hashing');
+  const [cnDirect, setCnDirect] = useState(false);
   const [listeners, setListeners] = useState<ListenerDraft[]>([]);
 
   const [nodeSearch, setNodeSearch] = useState('');
@@ -132,6 +133,7 @@ export function GroupComposerModal({
       setExcludeExpr(curEdit.exclude_filter || '');
       setTolerance(String(curEdit.tolerance || 50));
       setStrategy(curEdit.strategy || 'consistent-hashing');
+      setCnDirect(Boolean(curEdit.cn_direct));
       setListeners(
         (curEdit.listeners || []).map((li, idx) => ({
           id: `li-${idx}-${li.port}`,
@@ -156,6 +158,7 @@ export function GroupComposerModal({
       setExcludeExpr('');
       setTolerance('50');
       setStrategy('consistent-hashing');
+      setCnDirect(false);
       setListeners([]);
     }
   }, [open, editGroupName]);
@@ -319,6 +322,7 @@ export function GroupComposerModal({
         interval: globalTestInterval || 300,
         tolerance: Number(tolerance) || 50,
         strategy: groupType === 'load-balance' ? strategy : undefined,
+        cn_direct: cnDirect,
         listeners: compiledListeners,
       };
       const res = editingGroup
@@ -330,7 +334,7 @@ export function GroupComposerModal({
       } else if (res.reload?.error) {
         toast(`配置已写入，但热重载未完成：${res.reload.error}`);
       } else {
-        toast('配置已写入 config.yaml');
+        toast('配置已写入 CONFIG.YAML');
       }
       await onSaved();
       onClose();
@@ -355,7 +359,7 @@ export function GroupComposerModal({
             {selectionMode === 'manual'
               ? `已选节点 ${selectedNodes.length} 个`
               : `匹配节点 ${regexPreview.matched.length} 个`}{' '}
-            · 绑定端口 {listeners.length} 个
+            · 绑定端口 {listeners.length} 个{cnDirect ? ' · CN 直连' : ''}
           </span>
           <div className="flex items-center gap-2">
             <Button onClick={onClose} disabled={saving}>
@@ -393,6 +397,25 @@ export function GroupComposerModal({
           </div>
         </div>
 
+        <div className="flex flex-col gap-1.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex flex-col gap-0.5">
+              <label className="text-[12.5px] font-bold text-[var(--text)]">ROUTING // 分流规则</label>
+              <span className="text-[11.5px] text-[var(--text-3)]">
+                开启「中国大陆直连」后，绑定本组的专属 SOCKS5 / HTTP / MIXED 端口将通过 SUB-RULES 自动直连局域网与中国大陆 IP。
+              </span>
+            </div>
+            <OptionGroup
+              value={cnDirect ? 'cn_direct' : 'all'}
+              onChange={v => setCnDirect(v === 'cn_direct')}
+              options={[
+                { value: 'all', label: '全部走本组代理' },
+                { value: 'cn_direct', label: '中国大陆直连' },
+              ]}
+            />
+          </div>
+        </div>
+
         {(groupType === 'url-test' || groupType === 'load-balance') && (
           <div className="ef-anim-fade flex flex-col gap-2.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
             {groupType === 'url-test' && (
@@ -415,7 +438,7 @@ export function GroupComposerModal({
                     { value: 'consistent-hashing', label: '一致性哈希' },
                     { value: 'round-robin', label: '轮询' },
                     ...(strategy !== 'consistent-hashing' && strategy !== 'round-robin'
-                      ? [{ value: strategy, label: strategy }]
+                      ? [{ value: strategy, label: strategy.toUpperCase() }]
                       : []),
                   ]}
                 />
@@ -614,7 +637,7 @@ export function GroupComposerModal({
                         <div className="flex items-center gap-1.5 shrink-0 ef-mono text-[10.5px]">
                           {node.type && (
                             <span className="px-1 py-0.5 bg-[var(--surface)] border border-[var(--border)] text-[var(--text-3)]">
-                              {node.type}
+                              {node.type.toUpperCase()}
                             </span>
                           )}
                           {node.delay != null && node.delay > 0 && (
@@ -627,7 +650,7 @@ export function GroupComposerModal({
                                     : 'text-[var(--danger)] font-bold'
                               }
                             >
-                              {node.delay}ms
+                              {node.delay} MS
                             </span>
                           )}
                         </div>
@@ -687,7 +710,7 @@ export function GroupComposerModal({
                   label="FILTER // 包含正则"
                   value={filterExpr}
                   onChange={e => setFilterExpr(e.target.value)}
-                  hint="区分大小写（与 Mihomo RE2 一致），如需忽略大小写请以 (?i) 开头；留空表示纳入全部。"
+                  hint="区分大小写（与 MIHOMO RE2 一致），如需忽略大小写请以 (?i) 开头；留空表示纳入全部。"
                 />
                 <Field
                   label="EXCLUDE FILTER // 排除正则"

@@ -9,8 +9,8 @@ interface TrafficPageProps {
 }
 
 function fmtSpeed(bps: number): string {
-  if (!bps || bps <= 0) return '0 B/s';
-  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  if (!bps || bps <= 0) return '0 B/S';
+  const units = ['B/S', 'KB/S', 'MB/S', 'GB/S'];
   let i = 0;
   let v = bps;
   while (v >= 1024 && i < units.length - 1) {
@@ -85,7 +85,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
   const handleCloseAll = async () => {
     const ok = await confirm({
       title: '断开全部活跃连接',
-      message: '将立即关闭 mihomo 当前所有代理会话，确认继续？',
+      message: '将立即关闭 MIHOMO 当前所有代理会话，确认继续？',
       confirmLabel: '全部断开',
       danger: true,
     });
@@ -123,7 +123,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
       <HeroBanner
         kicker="SECTOR 03 // LIVE TELEMETRY & LOGS"
         title="TRAFFIC // 连接与流量监控"
-        desc="实时观测 mihomo 上下行速率、活跃会话链路与内核运行日志。"
+        desc="实时观测 MIHOMO 上下行速率、活跃会话链路与内核运行日志。"
         actions={
           <>
             <Button variant="outline" onClick={() => void poll()}>
@@ -239,7 +239,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
                           </td>
                           <td className="py-2 px-3 ef-mono text-[var(--text-3)]">
                             {c.metadata?.sourceIP || '-'} · {(c.metadata?.network || '').toUpperCase()}{' '}
-                            {c.metadata?.type || ''}
+                            {(c.metadata?.type || '').toUpperCase()}
                           </td>
                           <td className="py-2 px-3 ef-mono text-[var(--text-2)] whitespace-nowrap">
                             ↑ {fmtSize(c.upload)} / ↓ {fmtSize(c.download)}
@@ -259,7 +259,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
           </div>
         </Panel>
 
-        <Panel idx="02" title="KERNEL LOGS // mihomo 运行日志" tag={`${filteredLogs.length} LINES`}>
+        <Panel idx="02" title="KERNEL LOGS // MIHOMO 运行日志" tag={`${filteredLogs.length} LINES`}>
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <OptionGroup

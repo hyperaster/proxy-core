@@ -1,17 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { CoreSettings, ProcessStatus, UiSettings, UserInfo } from '../../api/types';
-import { Button, Field, HeroBanner, OptionGroup, Panel, PrefRow, Switch, useDialog, useToast } from '../../components/endfield';
+import {
+  Button,
+  Dropdown,
+  Field,
+  HeroBanner,
+  OptionGroup,
+  Panel,
+  PrefRow,
+  Switch,
+  useDialog,
+  useToast,
+  type DropdownOption,
+} from '../../components/endfield';
 
 interface SettingsPageProps {
   user: UserInfo;
+  groupNames?: string[];
   onRefreshOverview: () => Promise<void>;
   onUserUpdated: (u: UserInfo) => void;
   onLogout: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout, onDirtyChange }: SettingsPageProps) {
+export function SettingsPage({
+  user,
+  groupNames = [],
+  onRefreshOverview,
+  onUserUpdated,
+  onLogout,
+  onDirtyChange,
+}: SettingsPageProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
 
@@ -22,10 +42,8 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
   const [ui, setUi] = useState<UiSettings | null>(null);
   const [savedUi, setSavedUi] = useState<UiSettings | null>(null);
   const [proc, setProc] = useState<ProcessStatus | null>(null);
-  const [rawYaml, setRawYaml] = useState('');
-  const [rawDirty, setRawDirty] = useState(false);
+  const [fetchedGroups, setFetchedGroups] = useState<string[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [savingRaw, setSavingRaw] = useState(false);
 
   // Admin account password
   const [curPw, setCurPw] = useState('');
@@ -33,7 +51,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
 
   const loadAll = useCallback(async () => {
     try {
-      const [st, raw] = await Promise.all([proxyApi.getSettings(), proxyApi.getRawConfig()]);
+      const st = await proxyApi.getSettings();
       setCore(st.core);
       setSavedCore(st.core);
       setMixedPortDraft(String(st.core.mixed_port));
@@ -41,8 +59,9 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
       setUi(st.ui);
       setSavedUi(st.ui);
       setProc(st.process);
-      setRawYaml(raw.raw || '');
-      setRawDirty(false);
+      if (Array.isArray(st.group_names)) {
+        setFetchedGroups(st.group_names);
+      }
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
@@ -51,6 +70,31 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const effectiveGroupNames = useMemo(() => {
+    const merged = new Set<string>([...fetchedGroups, ...groupNames]);
+    return Array.from(merged);
+  }, [fetchedGroups, groupNames]);
+
+  const defaultTargetOptions = useMemo<DropdownOption[]>(() => {
+    const opts: DropdownOption[] = effectiveGroupNames.map(g => ({
+      value: g,
+      label: g,
+      sub: 'PROXY GROUP // 策略组',
+    }));
+    opts.push({
+      value: 'DIRECT',
+      label: 'DIRECT // 全部直连',
+      sub: 'BUILTIN // 直连出口',
+    });
+    if (core?.default_target && !opts.some(o => o.value === core.default_target)) {
+      opts.unshift({
+        value: core.default_target,
+        label: core.default_target,
+      });
+    }
+    return opts;
+  }, [effectiveGroupNames, core?.default_target]);
 
   const settingsDirty = useMemo(() => {
     if (!core || !savedCore || !ui || !savedUi) return false;
@@ -63,8 +107,8 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
   }, [core, savedCore, ui, savedUi, mixedPortDraft, testIntervalDraft]);
 
   useEffect(() => {
-    onDirtyChange?.(settingsDirty || rawDirty);
-  }, [settingsDirty, rawDirty, onDirtyChange]);
+    onDirtyChange?.(settingsDirty);
+  }, [settingsDirty, onDirtyChange]);
 
   useEffect(() => {
     return () => {
@@ -72,16 +116,16 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
     };
   }, [onDirtyChange]);
 
-  // Warn before closing tab with unsaved settings or raw YAML edits
+  // Warn before closing tab with unsaved settings
   useEffect(() => {
-    if (!settingsDirty && !rawDirty) return;
+    if (!settingsDirty) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [settingsDirty, rawDirty]);
+  }, [settingsDirty]);
 
   const handleSaveSettings = async () => {
     if (!core || !ui) return;
@@ -99,7 +143,8 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
     }
     setSavingSettings(true);
     try {
-      const nextCorePayload: CoreSettings = { ...core, mixed_port: portNum };
+      const { log_level: _omitLogLevel, ...coreRest } = core;
+      const nextCorePayload: Partial<CoreSettings> = { ...coreRest, mixed_port: portNum };
       const nextUiPayload: UiSettings = { ...ui, test_interval: ivNum };
       const res = await proxyApi.saveSettings({ core: nextCorePayload, ui: nextUiPayload });
       setCore(res.core);
@@ -109,13 +154,6 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
       setUi(res.ui);
       setSavedUi(res.ui);
       toast('核心参数与控制台偏好已保存');
-      // Only refresh rawYaml if user does not have unsaved edits in Panel 02
-      if (!rawDirty) {
-        try {
-          const raw = await proxyApi.getRawConfig();
-          setRawYaml(raw.raw || '');
-        } catch {}
-      }
       await onRefreshOverview();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
@@ -124,42 +162,9 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
     }
   };
 
-  const handleSaveRaw = async () => {
-    setSavingRaw(true);
-    try {
-      const res = await proxyApi.saveRawConfig(rawYaml);
-      setRawDirty(false);
-      toast(
-        res.reload?.restarted
-          ? 'config.yaml 已保存并已重启内核应用控制端变更'
-          : res.reload?.reloaded
-            ? 'config.yaml 已保存并热重载生效'
-            : 'config.yaml 已保存',
-      );
-      // Refresh core/savedCore without clobbering unsaved edits in Panel 01
-      try {
-        const st = await proxyApi.getSettings();
-        setSavedCore(st.core);
-        setSavedUi(st.ui);
-        setProc(st.process);
-        if (!settingsDirty) {
-          setCore(st.core);
-          setUi(st.ui);
-          setMixedPortDraft(String(st.core.mixed_port));
-          setTestIntervalDraft(String(st.ui.test_interval || 300));
-        }
-      } catch {}
-      await onRefreshOverview();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingRaw(false);
-    }
-  };
-
   const handleRestartCore = async () => {
     const ok = await confirm({
-      title: '重启 mihomo 内核进程',
+      title: '重启 MIHOMO 内核进程',
       message: '重启过程将短暂中断正在进行的代理连接（约 1-2 秒），确认继续？',
       confirmLabel: '确认重启',
       danger: true,
@@ -192,12 +197,12 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
       <HeroBanner
         kicker="SECTOR 04 // SYSTEM & CORE CONTROL"
         title="SYSTEM // 核心与系统设置"
-        desc="调整 mihomo 全局网络参数、配置复制代理地址的主机名、编辑原始 YAML 与管理员账号安全。"
+        desc="调整 MIHOMO 全局网络与分流规则参数、配置复制代理地址的主机名与管理员账号安全。"
         actions={
           <>
             {proc?.managed && (
               <Button variant="outline" onClick={() => void handleRestartCore()}>
-                ↻ 重启 mihomo 内核
+                ↻ 重启 MIHOMO 内核
               </Button>
             )}
             <Button
@@ -245,20 +250,33 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
               />
 
               <PrefRow
-                title="日志级别"
-                desc="控制 mihomo 内核输出日志的详细程度。"
+                title="中国大陆地址直连"
+                desc="开启后通过全局混合端口访问中国大陆 IP 时自动直连，关闭则全部流量走下方默认出口。"
                 control={
-                  <OptionGroup
-                    value={core.log_level}
-                    onChange={v => setCore({ ...core, log_level: v as CoreSettings['log_level'] })}
-                    options={[
-                      { value: 'info', label: 'INFO' },
-                      { value: 'warning', label: 'WARN' },
-                      { value: 'error', label: 'ERROR' },
-                      { value: 'debug', label: 'DEBUG' },
-                      { value: 'silent', label: 'SILENT' },
-                    ]}
+                  <Switch
+                    checked={Boolean(core.cn_direct)}
+                    onCheckedChange={v =>
+                      setCore({
+                        ...core,
+                        cn_direct: v,
+                        ...(v && core.mode !== 'rule' ? { mode: 'rule' } : {}),
+                      })
+                    }
                   />
+                }
+              />
+
+              <PrefRow
+                title="全局默认出口"
+                desc="控制全局混合端口（MIXED PORT）的 MATCH 兜底分流目标。"
+                control={
+                  <div className="w-full sm:w-[220px]">
+                    <Dropdown
+                      options={defaultTargetOptions}
+                      value={core.default_target || 'DIRECT'}
+                      onChange={v => setCore({ ...core, default_target: v })}
+                    />
+                  </div>
                 }
               />
 
@@ -277,15 +295,15 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
                 title="配置变更后自动热重载"
                 desc={
                   <>
-                    <div>开启：保存策略组或入站端口后自动通知 mihomo 即时生效。</div>
-                    <div>关闭：仅写入 config.yaml，需手动触发重载。</div>
+                    <div>开启：保存策略组或入站端口后自动通知 MIHOMO 即时生效。</div>
+                    <div>关闭：仅写入 CONFIG.YAML，需手动触发重载。</div>
                   </>
                 }
                 control={<Switch checked={ui.auto_reload} onCheckedChange={v => setUi({ ...ui, auto_reload: v })} />}
               />
 
               <PrefRow
-                title="统一延迟测试（Unified Delay）"
+                title="统一延迟测试（UNIFIED DELAY）"
                 desc={
                   <>
                     <div>开启：采用握手去抖后的真实延迟数据。</div>
@@ -355,33 +373,6 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
 
       <Panel
         idx="02"
-        title="CONFIG.YAML // 原始配置"
-        tag={rawDirty ? 'UNSAVED' : 'YAML'}
-        tagTone={rawDirty ? 'warn' : ''}
-      >
-        <div className="flex flex-col gap-3">
-          <textarea
-            className="ef-input w-full ef-mono text-[12px] leading-relaxed min-h-[280px] resize-y"
-            value={rawYaml}
-            onChange={e => {
-              setRawYaml(e.target.value);
-              setRawDirty(true);
-            }}
-            spellCheck={false}
-          />
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[12px] text-[var(--text-3)]">
-              保存前将自动校验 YAML 语法与端口冲突，若内核校验拒绝将自动恢复原配置。
-            </span>
-            <Button variant="accent" onClick={() => void handleSaveRaw()} disabled={savingRaw}>
-              {savingRaw ? '校验并保存...' : rawDirty ? '保存原始配置并热重载 · 有未保存改动' : '保存原始配置并热重载'}
-            </Button>
-          </div>
-        </div>
-      </Panel>
-
-      <Panel
-        idx="03"
         title="ACCOUNT // 管理员账号安全"
         tag={`${user.username} · ADMIN`}
         tagTone="ok"

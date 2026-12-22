@@ -125,6 +125,62 @@ def _default_config() -> dict[str, Any]:
     }
 
 
+def _cn_sub_rule_name(group_name: str) -> str:
+    return f"cn-direct-{group_name}"
+
+
+def _is_cn_direct_rule(rule: Any) -> bool:
+    if not isinstance(rule, str):
+        return False
+    parts = [p.strip().upper() for p in rule.split(",")]
+    return len(parts) >= 3 and parts[0] == "GEOIP" and parts[1] == "CN" and parts[2] == "DIRECT"
+
+
+def _is_lan_direct_rule(rule: Any) -> bool:
+    if not isinstance(rule, str):
+        return False
+    parts = [p.strip().upper() for p in rule.split(",")]
+    return len(parts) >= 3 and parts[0] == "GEOIP" and parts[1] == "LAN" and parts[2] == "DIRECT"
+
+
+def _is_match_rule(rule: Any) -> bool:
+    if not isinstance(rule, str):
+        return False
+    parts = [p.strip().upper() for p in rule.split(",")]
+    return len(parts) >= 2 and parts[0] == "MATCH"
+
+
+def _extract_match_target(rules: Any) -> Optional[str]:
+    if not isinstance(rules, list):
+        return None
+    for r in rules:
+        if not isinstance(r, str):
+            continue
+        parts = [p.strip() for p in r.split(",")]
+        if len(parts) >= 2 and parts[0].upper() == "MATCH" and parts[1]:
+            return parts[1]
+    return None
+
+
+def _listener_group_name(listener: dict[str, Any], cfg: dict[str, Any]) -> str:
+    """Resolve the proxy group owning a listener (via direct `proxy` or `sub-rules` `rule`)."""
+    proxy = str(listener.get("proxy") or "").strip()
+    if proxy:
+        return proxy
+    rule_name = str(listener.get("rule") or "").strip()
+    if not rule_name:
+        return ""
+    sub_rules = cfg.get("sub-rules")
+    if isinstance(sub_rules, dict):
+        sr_list = sub_rules.get(rule_name)
+        target = _extract_match_target(sr_list)
+        if target:
+            return target
+    if rule_name.startswith("cn-direct-"):
+        return rule_name[len("cn-direct-"):]
+    return ""
+
+
 def _rewrite_rule_target(rule: str, old_target: str, new_target: str) -> str:
     """Rewrite only the target slot of a Mihomo rule string."""
     parts = rule.split(",")
@@ -329,6 +385,16 @@ class MihomoConfigManager:
 
     def get_core_settings(self) -> dict[str, Any]:
         cfg = self.load()
+        rules = cfg.get("rules") or []
+        cn_direct = any(_is_cn_direct_rule(r) for r in rules)
+        default_target = _extract_match_target(rules)
+        if not default_target:
+            groups = cfg.get("proxy-groups") or []
+            first_group = next(
+                (str(g["name"]) for g in groups if isinstance(g, dict) and g.get("name")),
+                None,
+            )
+            default_target = first_group or "DIRECT"
         return {
             "mixed_port": int(cfg.get("mixed-port") or 7890),
             "allow_lan": bool(cfg.get("allow-lan", True)),
@@ -339,6 +405,8 @@ class MihomoConfigManager:
             "unified_delay": bool(cfg.get("unified-delay", True)),
             "tcp_concurrent": bool(cfg.get("tcp-concurrent", True)),
             "external_controller": str(cfg.get("external-controller") or "127.0.0.1:9090"),
+            "cn_direct": cn_direct,
+            "default_target": default_target,
         }
 
     def update_core_and_test_url(
@@ -374,35 +442,99 @@ class MihomoConfigManager:
                     p = int(core_patch["mixed_port"])
                     if p < 1 or p > 65535:
                         raise ValueError("mixed-port 必须在 1-65535 之间")
-                    cfg["mixed-port"] = p
-                    changed = True
+                    if cfg.get("mixed-port") != p:
+                        cfg["mixed-port"] = p
+                        changed = True
                 if "allow_lan" in core_patch:
-                    cfg["allow-lan"] = bool(core_patch["allow_lan"])
-                    changed = True
+                    val = bool(core_patch["allow_lan"])
+                    if cfg.get("allow-lan") != val:
+                        cfg["allow-lan"] = val
+                        changed = True
                 if "bind_address" in core_patch:
-                    cfg["bind-address"] = str(core_patch["bind_address"] or "*").strip()
-                    changed = True
+                    val_str = str(core_patch["bind_address"] or "*").strip()
+                    if cfg.get("bind-address") != val_str:
+                        cfg["bind-address"] = val_str
+                        changed = True
                 if "mode" in core_patch:
                     m = str(core_patch["mode"]).strip().lower()
                     if m not in ALLOWED_MODES:
                         raise ValueError("无效的运行模式")
-                    cfg["mode"] = m
-                    changed = True
-                if "log_level" in core_patch:
+                    if cfg.get("mode") != m:
+                        cfg["mode"] = m
+                        changed = True
+                if "log_level" in core_patch and core_patch["log_level"] is not None:
                     lv = str(core_patch["log_level"]).strip().lower()
                     if lv not in ALLOWED_LOG_LEVELS:
                         raise ValueError("无效的日志级别")
-                    cfg["log-level"] = lv
-                    changed = True
+                    if cfg.get("log-level") != lv:
+                        cfg["log-level"] = lv
+                        changed = True
                 if "ipv6" in core_patch:
-                    cfg["ipv6"] = bool(core_patch["ipv6"])
-                    changed = True
+                    val = bool(core_patch["ipv6"])
+                    if cfg.get("ipv6") != val:
+                        cfg["ipv6"] = val
+                        changed = True
                 if "unified_delay" in core_patch:
-                    cfg["unified-delay"] = bool(core_patch["unified_delay"])
-                    changed = True
+                    val = bool(core_patch["unified_delay"])
+                    if cfg.get("unified-delay") != val:
+                        cfg["unified-delay"] = val
+                        changed = True
                 if "tcp_concurrent" in core_patch:
-                    cfg["tcp-concurrent"] = bool(core_patch["tcp_concurrent"])
-                    changed = True
+                    val = bool(core_patch["tcp_concurrent"])
+                    if cfg.get("tcp-concurrent") != val:
+                        cfg["tcp-concurrent"] = val
+                        changed = True
+
+                if "cn_direct" in core_patch or "default_target" in core_patch:
+                    if "mode" not in core_patch and str(cfg.get("mode") or "").strip().lower() != "rule":
+                        cfg["mode"] = "rule"
+                        changed = True
+
+                    existing_rules = [r for r in (cfg.get("rules") or []) if isinstance(r, str)]
+                    cur_cn_direct = any(_is_cn_direct_rule(r) for r in existing_rules)
+                    groups = cfg.get("proxy-groups") or []
+                    group_names = [
+                        str(g["name"]) for g in groups if isinstance(g, dict) and g.get("name")
+                    ]
+                    cur_target = _extract_match_target(existing_rules) or (
+                        group_names[0] if group_names else "DIRECT"
+                    )
+
+                    want_cn_direct = (
+                        bool(core_patch["cn_direct"])
+                        if "cn_direct" in core_patch
+                        else cur_cn_direct
+                    )
+                    if "default_target" in core_patch:
+                        want_target = str(core_patch["default_target"] or "").strip()
+                        valid_targets = {"DIRECT"} | set(group_names)
+                        if want_target not in valid_targets:
+                            raise ValueError(f"无效的全局默认出口目标：{want_target}")
+                    else:
+                        want_target = cur_target
+
+                    lan_rules: list[str] = []
+                    custom_rules: list[str] = []
+                    for r in existing_rules:
+                        if _is_match_rule(r) or _is_cn_direct_rule(r):
+                            continue
+                        if _is_lan_direct_rule(r):
+                            if not lan_rules:
+                                lan_rules.append(r)
+                            continue
+                        custom_rules.append(r)
+
+                    if not lan_rules:
+                        lan_rules = ["GEOIP,LAN,DIRECT,no-resolve"]
+
+                    new_rules: list[str] = list(lan_rules) + custom_rules
+                    if want_cn_direct:
+                        new_rules.append("GEOIP,CN,DIRECT")
+                    new_rules.append(f"MATCH,{want_target}")
+
+                    if new_rules != existing_rules:
+                        cfg["rules"] = new_rules
+                        changed = True
 
             if changed:
                 self.save_dict(cfg)
@@ -610,15 +742,20 @@ class MihomoConfigManager:
                         "username": str(u.get("username")),
                         "password": str(u.get("password") or ""),
                     })
-            out.append({
+            resolved_proxy = _listener_group_name(item, cfg)
+            rec: dict[str, Any] = {
                 "name": str(item.get("name") or ""),
                 "type": str(item.get("type") or "socks"),
                 "port": int(item.get("port") or 0),
                 "listen": str(item.get("listen") or "0.0.0.0"),
-                "proxy": str(item.get("proxy") or ""),
+                "proxy": resolved_proxy,
                 "udp": bool(item.get("udp", True)),
                 "users": users_out,
-            })
+            }
+            rule_name = str(item.get("rule") or "").strip()
+            if rule_name:
+                rec["rule"] = rule_name
+            out.append(rec)
         return out
 
     def list_groups(self) -> list[dict[str, Any]]:
@@ -627,6 +764,7 @@ class MihomoConfigManager:
         if not isinstance(raw_groups, list):
             return []
         listeners = self.list_listeners()
+        sub_rules = cfg.get("sub-rules") if isinstance(cfg.get("sub-rules"), dict) else {}
         out: list[dict[str, Any]] = []
         for g in raw_groups:
             if not isinstance(g, dict) or not g.get("name"):
@@ -649,6 +787,23 @@ class MihomoConfigManager:
                 selected_nodes = list(proxies_list)
 
             bound = [li for li in listeners if li["proxy"] == name]
+            expected_sr = _cn_sub_rule_name(name)
+            cn_direct = False
+            if bound:
+                for li in bound:
+                    rname = str(li.get("rule") or "").strip()
+                    if not rname:
+                        continue
+                    if rname == expected_sr:
+                        cn_direct = True
+                        break
+                    sr_list = sub_rules.get(rname)
+                    if isinstance(sr_list, list) and any(_is_cn_direct_rule(r) for r in sr_list):
+                        cn_direct = True
+                        break
+            elif expected_sr in sub_rules:
+                cn_direct = True
+
             out.append({
                 "name": name,
                 "type": str(g.get("type") or "select"),
@@ -662,6 +817,7 @@ class MihomoConfigManager:
                 "interval": int(g.get("interval") or 300),
                 "tolerance": int(g.get("tolerance") or 50),
                 "strategy": str(g.get("strategy") or "consistent-hashing"),
+                "cn_direct": cn_direct,
                 "listeners": bound,
             })
         return out
@@ -796,7 +952,23 @@ class MihomoConfigManager:
             else:
                 groups.append(new_group)
 
-            # Update rename references in rules & other groups
+            # Determine cn_direct setting (preserve existing on partial update if omitted)
+            sub_rules = cfg.get("sub-rules")
+            if not isinstance(sub_rules, dict):
+                sub_rules = {}
+            if "cn_direct" in payload:
+                cn_direct = bool(payload.get("cn_direct"))
+            elif original_name is not None:
+                prev_sr = _cn_sub_rule_name(original_name)
+                prev_lis = cfg.get("listeners") if isinstance(cfg.get("listeners"), list) else []
+                cn_direct = prev_sr in sub_rules or any(
+                    isinstance(li, dict) and str(li.get("rule") or "").strip() == prev_sr
+                    for li in prev_lis
+                )
+            else:
+                cn_direct = False
+
+            # Update rename references in rules, sub-rules & other groups
             if original_name and original_name != name:
                 for g in groups:
                     if isinstance(g, dict) and isinstance(g.get("proxies"), list):
@@ -807,20 +979,31 @@ class MihomoConfigManager:
                         _rewrite_rule_target(r, original_name, name) if isinstance(r, str) else r
                         for r in rules
                     ]
+                old_sr = _cn_sub_rule_name(original_name)
+                sub_rules.pop(old_sr, None)
+                for sr_k, sr_v in list(sub_rules.items()):
+                    if isinstance(sr_v, list):
+                        sub_rules[sr_k] = [
+                            _rewrite_rule_target(r, original_name, name) if isinstance(r, str) else r
+                            for r in sr_v
+                        ]
+
+            target_sr = _cn_sub_rule_name(name)
+            old_names = {name}
+            if original_name:
+                old_names.add(original_name)
 
             # Sync bound listeners if provided in payload
+            has_bound_listeners = False
             if "listeners" in payload and isinstance(payload["listeners"], list):
                 existing_listeners = cfg.get("listeners")
                 if not isinstance(existing_listeners, list):
                     existing_listeners = []
-                # Keep listeners belonging to other groups
-                old_names = {name}
-                if original_name:
-                    old_names.add(original_name)
+                # Keep listeners belonging to other groups (checking both `proxy` and `rule`)
                 kept = [
                     copy.deepcopy(li)
                     for li in existing_listeners
-                    if isinstance(li, dict) and str(li.get("proxy") or "") not in old_names
+                    if isinstance(li, dict) and _listener_group_name(li, cfg) not in old_names
                 ]
                 for idx, li in enumerate(payload["listeners"]):
                     if not isinstance(li, dict):
@@ -838,8 +1021,11 @@ class MihomoConfigManager:
                         "type": ltype,
                         "port": port,
                         "listen": listen,
-                        "proxy": name,
                     }
+                    if cn_direct:
+                        rec["rule"] = target_sr
+                    else:
+                        rec["proxy"] = name
                     if ltype in ("socks", "mixed"):
                         rec["udp"] = bool(li.get("udp", True))
                     users_clean = []
@@ -852,11 +1038,32 @@ class MihomoConfigManager:
                     if users_clean:
                         rec["users"] = users_clean
                     kept.append(rec)
+                    has_bound_listeners = True
                 cfg["listeners"] = kept
-            elif original_name and original_name != name:
+            else:
                 for li in cfg.get("listeners") or []:
-                    if isinstance(li, dict) and str(li.get("proxy") or "") == original_name:
-                        li["proxy"] = name
+                    if isinstance(li, dict) and _listener_group_name(li, cfg) in old_names:
+                        has_bound_listeners = True
+                        if cn_direct:
+                            li["rule"] = target_sr
+                            li.pop("proxy", None)
+                        else:
+                            li["proxy"] = name
+                            li.pop("rule", None)
+
+            if cn_direct and has_bound_listeners:
+                sub_rules[target_sr] = [
+                    "GEOIP,LAN,DIRECT,no-resolve",
+                    "GEOIP,CN,DIRECT",
+                    f"MATCH,{name}",
+                ]
+            else:
+                sub_rules.pop(target_sr, None)
+
+            if sub_rules:
+                cfg["sub-rules"] = sub_rules
+            else:
+                cfg.pop("sub-rules", None)
 
             self.save_dict(cfg)
             for g in self.list_groups():
@@ -915,12 +1122,28 @@ class MihomoConfigManager:
                 if remove_listeners:
                     cfg["listeners"] = [
                         li for li in cfg["listeners"]
-                        if not (isinstance(li, dict) and str(li.get("proxy") or "") == name)
+                        if not (isinstance(li, dict) and _listener_group_name(li, cfg) == name)
                     ]
                 else:
                     for li in cfg["listeners"]:
-                        if isinstance(li, dict) and str(li.get("proxy") or "") == name:
+                        if isinstance(li, dict) and _listener_group_name(li, cfg) == name:
                             li["proxy"] = fallback_target
+                            li.pop("rule", None)
+
+            sub_rules = cfg.get("sub-rules")
+            if isinstance(sub_rules, dict):
+                sub_rules.pop(_cn_sub_rule_name(name), None)
+                for sr_k, sr_v in list(sub_rules.items()):
+                    if isinstance(sr_v, list):
+                        sub_rules[sr_k] = [
+                            _rewrite_rule_target(r, name, fallback_target) if isinstance(r, str) else r
+                            for r in sr_v
+                        ]
+                if sub_rules:
+                    cfg["sub-rules"] = sub_rules
+                else:
+                    cfg.pop("sub-rules", None)
+
             self.save_dict(cfg)
 
     def save_listener(self, payload: dict[str, Any], original_port: Optional[int] = None) -> dict[str, Any]:
@@ -951,13 +1174,20 @@ class MihomoConfigManager:
                 listeners = []
                 cfg["listeners"] = listeners
 
+            sub_rules = cfg.get("sub-rules")
+            expected_sr = _cn_sub_rule_name(proxy)
+            use_sub_rule = isinstance(sub_rules, dict) and expected_sr in sub_rules
+
             rec: dict[str, Any] = {
                 "name": name,
                 "type": ltype,
                 "port": port,
                 "listen": listen,
-                "proxy": proxy,
             }
+            if use_sub_rule:
+                rec["rule"] = expected_sr
+            else:
+                rec["proxy"] = proxy
             if ltype in ("socks", "mixed"):
                 rec["udp"] = bool(payload.get("udp", True))
             users_clean = []
@@ -983,17 +1213,32 @@ class MihomoConfigManager:
                 listeners.append(rec)
 
             self.save_dict(cfg)
-            return rec
+            return {**rec, "proxy": proxy}
 
     def delete_listener(self, port: int) -> None:
         with self._lock:
             cfg = self.load()
             listeners = cfg.get("listeners") or []
-            new_list = [
-                li for li in listeners
-                if not (isinstance(li, dict) and int(li.get("port") or 0) == int(port))
-            ]
+            removed_rules: set[str] = set()
+            new_list = []
+            for li in listeners:
+                if isinstance(li, dict) and int(li.get("port") or 0) == int(port):
+                    rname = str(li.get("rule") or "").strip()
+                    if rname.startswith("cn-direct-"):
+                        removed_rules.add(rname)
+                else:
+                    new_list.append(li)
             if len(new_list) == len(listeners):
                 raise ValueError("未找到指定端口的入站规则")
             cfg["listeners"] = new_list
+            if removed_rules and isinstance(cfg.get("sub-rules"), dict):
+                still_used = {
+                    str(li.get("rule") or "").strip()
+                    for li in new_list
+                    if isinstance(li, dict) and li.get("rule")
+                }
+                for rname in removed_rules - still_used:
+                    cfg["sub-rules"].pop(rname, None)
+                if not cfg["sub-rules"]:
+                    cfg.pop("sub-rules", None)
             self.save_dict(cfg)

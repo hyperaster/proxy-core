@@ -76,7 +76,7 @@ export function AppShell({
             <div className="min-w-0">
               <div className="font-extrabold text-[14px] md:text-[15px] tracking-[0.06em] flex items-center gap-2 whitespace-nowrap">
                 <span>{brandTitle}</span>
-                <span className="hidden sm:inline-block ef-mono text-[10.5px] px-1.5 py-[1px] bg-[var(--surface-3)] text-[var(--text-2)] border border-[var(--border)] font-bold">
+                <span className="hidden sm:inline-block ef-mono text-[10.5px] px-1.5 py-[1px] bg-[var(--surface-3)] text-[var(--text-2)] border border-[var(--border)] font-bold uppercase">
                   {brandVersion}
                 </span>
               </div>

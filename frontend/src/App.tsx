@@ -121,7 +121,7 @@ function ProxyHubWorkspace({
       if (activeTab === 'settings' && settingsHasUnsaved) {
         const ok = await confirm({
           title: '存在未保存的系统设置',
-          message: '当前页面仍有未保存的参数或原始配置改动，离开后这些改动将丢失，确认离开？',
+          message: '当前页面仍有未保存的参数改动，离开后这些改动将丢失，确认离开？',
           confirmLabel: '放弃改动并离开',
           danger: true,
         });
@@ -149,7 +149,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="v0.2.0"
+      brandVersion="V0.2.1"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -201,6 +201,7 @@ function ProxyHubWorkspace({
       {activeTab === 'settings' && (
         <SettingsPage
           user={user}
+          groupNames={(overview?.groups || []).map(g => g.name)}
           onRefreshOverview={loadOverview}
           onUserUpdated={onUserUpdated}
           onLogout={onLogout}

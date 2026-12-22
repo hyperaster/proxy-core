@@ -131,7 +131,7 @@ export function ProvidersPage({
   const handleDeleteProvider = async (p: ProviderItem) => {
     const ok = await confirm({
       title: `删除订阅源「${p.name}」`,
-      message: '将从 config.yaml 中移除该订阅配置，并从引用它的策略组中解除关联。',
+      message: '将从 CONFIG.YAML 中移除该订阅配置，并从引用它的策略组中解除关联。',
       confirmLabel: '确认删除',
       danger: true,
     });
@@ -179,7 +179,7 @@ export function ProvidersPage({
       const isTimeout = Boolean(res.timeout) || !res.delay || res.delay <= 0;
       setLocalNodeDelays(prev => ({ ...prev, [name]: isTimeout ? 0 : Number(res.delay) }));
       await onRefresh();
-      toast(isTimeout ? `${name}: 测速超时` : `${name}: ${res.delay}ms`);
+      toast(isTimeout ? `${name}: 测速超时` : `${name}: ${res.delay} MS`);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
@@ -286,7 +286,7 @@ export function ProvidersPage({
                           <span className="ef-tag ok">{p.node_count} NODES</span>
                         </div>
                         <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] truncate">
-                          SUB-{String(idx + 1).padStart(2, '0')} // 周期 {p.interval}s
+                          SUB-{String(idx + 1).padStart(2, '0')} // 周期 {p.interval}S
                           {p.updated_at ? ` · 更新于 ${p.updated_at.slice(0, 19).replace('T', ' ')}` : ''}
                         </div>
                       </div>
@@ -437,7 +437,7 @@ export function ProvidersPage({
                         <div className="min-w-0">
                           <div className="text-[12.5px] font-bold text-[var(--text)] truncate">{n.name}</div>
                           <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
-                            {n.provider} · {n.type || 'PROXY'}
+                            {n.provider === 'static' ? 'STATIC' : n.provider} · {(n.type || 'PROXY').toUpperCase()}
                           </div>
                         </div>
                       </button>
@@ -463,7 +463,7 @@ export function ProvidersPage({
                             ? '测速'
                             : effectiveDelay === 0
                               ? '超时'
-                              : `${effectiveDelay}ms`}
+                              : `${effectiveDelay} MS`}
                       </button>
                     </div>
                   );
