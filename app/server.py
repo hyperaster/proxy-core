@@ -14,7 +14,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -461,8 +461,11 @@ def create_server(
 
                 if path == "/api/groups" and method == "POST":
                     body = self._read_json()
+                    st_cfg = store.get_settings()
                     if not body.get("url"):
-                        body["url"] = store.get_settings().get("test_url", "https://www.gstatic.com/generate_204")
+                        body["url"] = st_cfg.get("test_url", "https://www.gstatic.com/generate_204")
+                    if not body.get("interval"):
+                        body["interval"] = st_cfg.get("test_interval", 300)
                     p_map = supervisor.get_provider_node_map()
                     with cfg_mgr._lock:
                         prev_raw = cfg_mgr.read_raw()
@@ -478,8 +481,11 @@ def create_server(
                         gname = parts[0]
                         if method == "PUT":
                             body = self._read_json()
+                            st_cfg = store.get_settings()
                             if not body.get("url"):
-                                body["url"] = store.get_settings().get("test_url", "https://www.gstatic.com/generate_204")
+                                body["url"] = st_cfg.get("test_url", "https://www.gstatic.com/generate_204")
+                            if not body.get("interval"):
+                                body["interval"] = st_cfg.get("test_interval", 300)
                             p_map = supervisor.get_provider_node_map()
                             with cfg_mgr._lock:
                                 prev_raw = cfg_mgr.read_raw()
@@ -663,6 +669,12 @@ def create_server(
                         if ui_patch is not None and ui_patch.get("test_url")
                         else None
                     )
+                    next_test_interval: Optional[int] = None
+                    if ui_patch is not None and "test_interval" in ui_patch and ui_patch["test_interval"] is not None:
+                        try:
+                            next_test_interval = int(ui_patch["test_interval"])
+                        except (TypeError, ValueError):
+                            raise ValueError("测速间隔必须为整数（秒）")
                     next_auto_reload = (
                         bool(ui_patch["auto_reload"])
                         if ui_patch is not None and "auto_reload" in ui_patch
@@ -673,6 +685,7 @@ def create_server(
                         core_out, need_reload = cfg_mgr.update_core_and_test_url(
                             core_patch=core_patch,
                             test_url=next_test_url,
+                            test_interval=next_test_interval,
                         )
                         reload_res: dict[str, Any] = (
                             self._try_reload(prev_raw=prev_raw, auto_reload_override=next_auto_reload)

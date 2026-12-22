@@ -345,18 +345,28 @@ class MihomoConfigManager:
         self,
         core_patch: Optional[dict[str, Any]] = None,
         test_url: Optional[str] = None,
+        test_interval: Optional[int] = None,
     ) -> tuple[dict[str, Any], bool]:
-        """Atomically apply core settings and/or group test_url sync in a single YAML write."""
+        """Atomically apply core settings and/or group test_url & interval sync in a single YAML write."""
         with self._lock:
             cfg = self.load()
             changed = False
 
             url = str(test_url or "").strip()
-            if url:
+            iv: Optional[int] = None
+            if test_interval is not None:
+                iv = int(test_interval)
+                if iv < 30 or iv > 86400:
+                    raise ValueError("测速间隔必须在 30-86400 秒之间")
+
+            if url or iv is not None:
                 for g in cfg.get("proxy-groups") or []:
                     if isinstance(g, dict) and g.get("type") in ("url-test", "fallback", "load-balance"):
-                        if g.get("url") != url:
+                        if url and g.get("url") != url:
                             g["url"] = url
+                            changed = True
+                        if iv is not None and int(g.get("interval") or 0) != iv:
+                            g["interval"] = iv
                             changed = True
 
             if isinstance(core_patch, dict):

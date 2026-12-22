@@ -13,6 +13,7 @@ interface GroupComposerModalProps {
   nodes: NodeItem[];
   displayHost: string;
   globalTestUrl: string;
+  globalTestInterval: number;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
@@ -72,6 +73,7 @@ export function GroupComposerModal({
   nodes,
   displayHost,
   globalTestUrl,
+  globalTestInterval,
   onClose,
   onSaved,
 }: GroupComposerModalProps) {
@@ -85,7 +87,6 @@ export function GroupComposerModal({
   const [useProviders, setUseProviders] = useState<string[]>([]);
   const [filterExpr, setFilterExpr] = useState('');
   const [excludeExpr, setExcludeExpr] = useState('');
-  const [interval, setIntervalVal] = useState('300');
   const [tolerance, setTolerance] = useState('50');
   const [strategy, setStrategy] = useState('consistent-hashing');
   const [listeners, setListeners] = useState<ListenerDraft[]>([]);
@@ -129,7 +130,6 @@ export function GroupComposerModal({
       setUseProviders(curEdit.use || []);
       setFilterExpr(curEdit.selection_mode === 'filter' ? curEdit.filter || '' : '');
       setExcludeExpr(curEdit.exclude_filter || '');
-      setIntervalVal(String(curEdit.interval || 300));
       setTolerance(String(curEdit.tolerance || 50));
       setStrategy(curEdit.strategy || 'consistent-hashing');
       setListeners(
@@ -154,7 +154,6 @@ export function GroupComposerModal({
       setUseProviders(curProviders.map(p => p.name));
       setFilterExpr('');
       setExcludeExpr('');
-      setIntervalVal('300');
       setTolerance('50');
       setStrategy('consistent-hashing');
       setListeners([]);
@@ -317,7 +316,7 @@ export function GroupComposerModal({
         filter: selectionMode === 'filter' ? filterExpr.trim() : '',
         exclude_filter: selectionMode === 'filter' ? excludeExpr.trim() : '',
         url: globalTestUrl || 'https://www.gstatic.com/generate_204',
-        interval: Number(interval) || 300,
+        interval: globalTestInterval || 300,
         tolerance: Number(tolerance) || 50,
         strategy: groupType === 'load-balance' ? strategy : undefined,
         listeners: compiledListeners,
@@ -396,40 +395,34 @@ export function GroupComposerModal({
 
         {groupType !== 'select' && (
           <div className="ef-anim-fade flex flex-col gap-2.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="INTERVAL // 测速间隔（秒）"
-                type="number"
-                value={interval}
-                onChange={e => setIntervalVal(e.target.value)}
-              />
-              {groupType === 'url-test' && (
+            {groupType === 'url-test' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field
                   label="TOLERANCE // 容差（毫秒）"
                   type="number"
                   value={tolerance}
                   onChange={e => setTolerance(e.target.value)}
                 />
-              )}
-              {groupType === 'load-balance' && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[12.5px] font-bold text-[var(--text)]">BALANCE STRATEGY // 均衡算法</label>
-                  <OptionGroup
-                    value={strategy}
-                    onChange={setStrategy}
-                    options={[
-                      { value: 'consistent-hashing', label: '一致性哈希' },
-                      { value: 'round-robin', label: '轮询' },
-                      ...(strategy !== 'consistent-hashing' && strategy !== 'round-robin'
-                        ? [{ value: strategy, label: strategy }]
-                        : []),
-                    ]}
-                  />
-                </div>
-              )}
-            </div>
+              </div>
+            )}
+            {groupType === 'load-balance' && (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12.5px] font-bold text-[var(--text)]">BALANCE STRATEGY // 均衡算法</label>
+                <OptionGroup
+                  value={strategy}
+                  onChange={setStrategy}
+                  options={[
+                    { value: 'consistent-hashing', label: '一致性哈希' },
+                    { value: 'round-robin', label: '轮询' },
+                    ...(strategy !== 'consistent-hashing' && strategy !== 'round-robin'
+                      ? [{ value: strategy, label: strategy }]
+                      : []),
+                  ]}
+                />
+              </div>
+            )}
             <div className="ef-mono text-[11px] text-[var(--text-3)]">
-              测速探测地址统一使用「核心设置」中的全局配置（当前：{globalTestUrl}）。
+              测速探测地址与测速间隔统一使用「系统设置」中的全局配置（当前：{globalTestUrl} · {globalTestInterval}s）。
             </div>
           </div>
         )}

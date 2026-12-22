@@ -33,6 +33,7 @@ export interface CoreSettings {
 export interface UiSettings {
   display_host: string;
   test_url: string;
+  test_interval: number;
   test_timeout_ms: number;
   auto_reload: boolean;
 }

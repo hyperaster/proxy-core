@@ -12,6 +12,7 @@ from typing import Any, Optional
 DEFAULT_SETTINGS = {
     "display_host": "",
     "test_url": "https://www.gstatic.com/generate_204",
+    "test_interval": 300,
     "test_timeout_ms": 5000,
     "auto_reload": True,
 }
@@ -67,6 +68,10 @@ class DataStore:
             out = {**DEFAULT_SETTINGS, **raw}
             out["display_host"] = str(out.get("display_host", "") or "").strip()
             out["test_url"] = str(out.get("test_url") or DEFAULT_SETTINGS["test_url"]).strip()
+            try:
+                out["test_interval"] = max(30, min(86400, int(out.get("test_interval", 300))))
+            except Exception:
+                out["test_interval"] = 300
             try:
                 out["test_timeout_ms"] = max(500, min(30000, int(out.get("test_timeout_ms", 5000))))
             except Exception:

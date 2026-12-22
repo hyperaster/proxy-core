@@ -149,7 +149,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="v0.1.2"
+      brandVersion="v0.1.3"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -218,6 +218,7 @@ function ProxyHubWorkspace({
         nodes={overview?.nodes || []}
         displayHost={overview?.ui_settings?.display_host || ''}
         globalTestUrl={overview?.ui_settings?.test_url || 'https://www.gstatic.com/generate_204'}
+        globalTestInterval={overview?.ui_settings?.test_interval || 300}
         onClose={() => setComposerOpen(false)}
         onSaved={loadOverview}
       />

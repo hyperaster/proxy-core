@@ -18,6 +18,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
   const [core, setCore] = useState<CoreSettings | null>(null);
   const [savedCore, setSavedCore] = useState<CoreSettings | null>(null);
   const [mixedPortDraft, setMixedPortDraft] = useState('7890');
+  const [testIntervalDraft, setTestIntervalDraft] = useState('300');
   const [ui, setUi] = useState<UiSettings | null>(null);
   const [savedUi, setSavedUi] = useState<UiSettings | null>(null);
   const [proc, setProc] = useState<ProcessStatus | null>(null);
@@ -36,6 +37,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
       setCore(st.core);
       setSavedCore(st.core);
       setMixedPortDraft(String(st.core.mixed_port));
+      setTestIntervalDraft(String(st.ui.test_interval || 300));
       setUi(st.ui);
       setSavedUi(st.ui);
       setProc(st.process);
@@ -54,10 +56,11 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
     if (!core || !savedCore || !ui || !savedUi) return false;
     return (
       mixedPortDraft !== String(savedCore.mixed_port) ||
+      testIntervalDraft !== String(savedUi.test_interval || 300) ||
       JSON.stringify(core) !== JSON.stringify(savedCore) ||
       JSON.stringify(ui) !== JSON.stringify(savedUi)
     );
-  }, [core, savedCore, ui, savedUi, mixedPortDraft]);
+  }, [core, savedCore, ui, savedUi, mixedPortDraft, testIntervalDraft]);
 
   useEffect(() => {
     onDirtyChange?.(settingsDirty || rawDirty);
@@ -88,13 +91,21 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
       toast('默认混合端口必须为 1-65535 之间的整数');
       return;
     }
+    const ivTrim = testIntervalDraft.trim();
+    const ivNum = Number(ivTrim);
+    if (!ivTrim || !Number.isInteger(ivNum) || ivNum < 30 || ivNum > 86400) {
+      toast('测速间隔必须为 30-86400 之间的整数（秒）');
+      return;
+    }
     setSavingSettings(true);
     try {
       const nextCorePayload: CoreSettings = { ...core, mixed_port: portNum };
-      const res = await proxyApi.saveSettings({ core: nextCorePayload, ui });
+      const nextUiPayload: UiSettings = { ...ui, test_interval: ivNum };
+      const res = await proxyApi.saveSettings({ core: nextCorePayload, ui: nextUiPayload });
       setCore(res.core);
       setSavedCore(res.core);
       setMixedPortDraft(String(res.core.mixed_port));
+      setTestIntervalDraft(String(res.ui.test_interval || 300));
       setUi(res.ui);
       setSavedUi(res.ui);
       toast('核心参数与控制台偏好已保存');
@@ -135,6 +146,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
           setCore(st.core);
           setUi(st.ui);
           setMixedPortDraft(String(st.core.mixed_port));
+          setTestIntervalDraft(String(st.ui.test_interval || 300));
         }
       } catch {}
       await onRefreshOverview();
@@ -302,7 +314,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
               />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
               <Field
                 label="MIXED PORT // 默认混合端口"
                 type="number"
@@ -319,6 +331,13 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout,
                 label="TEST URL // 测速探测地址"
                 value={ui.test_url}
                 onChange={e => setUi({ ...ui, test_url: e.target.value })}
+              />
+              <Field
+                label="INTERVAL // 测速间隔（秒）"
+                type="number"
+                value={testIntervalDraft}
+                onChange={e => setTestIntervalDraft(e.target.value)}
+                hint="保存后自动同步至全部自动测速、故障转移与负载均衡策略组。"
               />
             </div>
 
