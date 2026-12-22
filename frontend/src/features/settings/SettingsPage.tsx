@@ -359,7 +359,7 @@ export function SettingsPage({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
               <span className="ef-mono text-[11px] text-[var(--text-3)]">
                 {settingsDirty ? '存在未保存的参数修改。' : '当前运行参数已同步。'}
               </span>
