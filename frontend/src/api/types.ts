@@ -157,14 +157,9 @@ export interface LogLine {
   payload: string;
 }
 
-export interface BackupItem {
-  name: string;
-  size: number;
-  modified_at: string;
-}
-
 export interface ReloadResult {
   reloaded: boolean;
+  restarted?: boolean;
   reason?: string;
   error?: string;
 }

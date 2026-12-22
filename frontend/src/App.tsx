@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { proxyApi, setOnAuthRequired } from './api/client';
 import type { AuthMeResponse, OverviewResponse, ProxyGroupItem, UserInfo } from './api/types';
-import { AppShell, DialogProvider, ToastProvider, useToast, type NavItem } from './components/endfield';
+import { AppShell, DialogProvider, ToastProvider, useDialog, useToast, type NavItem } from './components/endfield';
 import { AuthGate } from './features/auth/AuthGate';
 import { GroupComposerModal } from './features/groups/GroupComposerModal';
 import { GroupsPage } from './features/groups/GroupsPage';
@@ -16,12 +16,16 @@ type TabId = 'groups' | 'providers' | 'traffic' | 'settings';
 
 const VALID_TABS: readonly TabId[] = ['groups', 'providers', 'traffic', 'settings'];
 
-function readInitialTab(): TabId {
+function parseTabFromHash(hash: string): TabId {
   try {
-    const seg = window.location.hash.replace(/^#\/?/, '').split('/')[0] as TabId;
+    const seg = hash.replace(/^#\/?/, '').split('/')[0] as TabId;
     if (VALID_TABS.includes(seg)) return seg;
   } catch {}
   return 'groups';
+}
+
+function readInitialTab(): TabId {
+  return parseTabFromHash(window.location.hash);
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -53,10 +57,12 @@ function ProxyHubWorkspace({
   onLogout: () => void;
 }) {
   const { toast } = useToast();
+  const { confirm } = useDialog();
 
   const [activeTab, setActiveTab] = useState<TabId>(readInitialTab);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [settingsHasUnsaved, setSettingsHasUnsaved] = useState(false);
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ProxyGroupItem | null>(null);
@@ -75,13 +81,16 @@ function ProxyHubWorkspace({
 
   useEffect(() => {
     void loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
     const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && activeTab !== 'settings') {
+      if (document.visibilityState === 'visible' && activeTab !== 'settings' && !composerOpen) {
         void loadOverview();
       }
     }, 15000);
     return () => window.clearInterval(id);
-  }, [loadOverview, activeTab]);
+  }, [loadOverview, activeTab, composerOpen]);
 
   useEffect(() => {
     const nav = NAV_ITEMS.find(n => n.id === activeTab);
@@ -92,12 +101,37 @@ function ProxyHubWorkspace({
 
   const routeHash = activeTab === 'groups' ? '' : `#/${activeTab}`;
 
+  const handleExternalHashChange = useCallback((hash: string) => {
+    setActiveTab(parseTabFromHash(hash));
+    setComposerOpen(false);
+  }, []);
+
   useNavHistory(
     [
       { id: 'tab', active: activeTab !== 'groups', onBack: () => setActiveTab('groups') },
       { id: 'composer', active: composerOpen, onBack: () => setComposerOpen(false) },
     ],
     routeHash,
+    handleExternalHashChange,
+  );
+
+  const handleSelectTab = useCallback(
+    async (nextTab: TabId) => {
+      if (nextTab === activeTab) return;
+      if (activeTab === 'settings' && settingsHasUnsaved) {
+        const ok = await confirm({
+          title: '存在未保存的系统设置',
+          message: '当前页面仍有未保存的参数或原始配置改动，离开后这些改动将丢失，确认离开？',
+          confirmLabel: '放弃改动并离开',
+          danger: true,
+        });
+        if (!ok) return;
+        setSettingsHasUnsaved(false);
+      }
+      setActiveTab(nextTab);
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [activeTab, settingsHasUnsaved, confirm],
   );
 
   const openCreateGroup = (initialNodes: string[] = []) => {
@@ -115,13 +149,12 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="v0.1.1"
+      brandVersion="v0.1.2"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {
-        setActiveTab(id as TabId);
-        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        void handleSelectTab(id as TabId);
       }}
       theme={theme}
       themePref={themePref}
@@ -171,6 +204,7 @@ function ProxyHubWorkspace({
           onRefreshOverview={loadOverview}
           onUserUpdated={onUserUpdated}
           onLogout={onLogout}
+          onDirtyChange={setSettingsHasUnsaved}
         />
       )}
 

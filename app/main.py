@@ -28,7 +28,7 @@ def main() -> int:
     web_dir = os.environ.get("PX_WEB_DIR", os.path.join(ROOT, "web"))
 
     store = DataStore(data_dir)
-    cfg_mgr = MihomoConfigManager(mihomo_dir, store.backups_dir)
+    cfg_mgr = MihomoConfigManager(mihomo_dir)
     supervisor = MihomoSupervisor(cfg_mgr, binary=mihomo_bin, manage_process=manage_mihomo)
     supervisor.start()
 

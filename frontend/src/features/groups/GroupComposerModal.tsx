@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { ListenerItem, NodeItem, ProviderItem, ProxyGroupItem } from '../../api/types';
 import { Button, Field, Modal, OptionGroup, Switch, useToast } from '../../components/endfield';
@@ -20,6 +20,7 @@ interface GroupComposerModalProps {
 interface ListenerDraft {
   id: string;
   name: string;
+  autoName: boolean;
   type: 'socks' | 'http' | 'mixed';
   port: string;
   listen: string;
@@ -29,6 +30,15 @@ interface ListenerDraft {
 }
 
 const REGION_HINTS = ['香港', '日本', '美国', '新加坡', '台湾', '韩国'];
+const KNOWN_BUILTINS = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
+
+function compileMihomoRegex(pattern: string): RegExp {
+  const trimmed = pattern.trim();
+  if (trimmed.startsWith('(?i)')) {
+    return new RegExp(trimmed.slice(4), 'i');
+  }
+  return new RegExp(trimmed);
+}
 
 function suggestNextPort(
   type: 'socks' | 'http' | 'mixed',
@@ -71,37 +81,62 @@ export function GroupComposerModal({
   const [groupType, setGroupType] = useState<'select' | 'url-test' | 'fallback' | 'load-balance'>('select');
   const [selectionMode, setSelectionMode] = useState<'manual' | 'filter'>('manual');
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
+  const [filterProxies, setFilterProxies] = useState<string[]>([]);
   const [useProviders, setUseProviders] = useState<string[]>([]);
   const [filterExpr, setFilterExpr] = useState('');
   const [excludeExpr, setExcludeExpr] = useState('');
   const [interval, setIntervalVal] = useState('300');
   const [tolerance, setTolerance] = useState('50');
+  const [strategy, setStrategy] = useState('consistent-hashing');
   const [listeners, setListeners] = useState<ListenerDraft[]>([]);
 
   const [nodeSearch, setNodeSearch] = useState('');
   const [providerFilter, setProviderFilter] = useState('ALL');
   const [saving, setSaving] = useState(false);
 
+  const prevOpenRef = useRef(false);
+  const prevEditNameRef = useRef<string | null>(null);
+  const editingGroupRef = useRef(editingGroup);
+  editingGroupRef.current = editingGroup;
+  const initialSelectedNodesRef = useRef(initialSelectedNodes);
+  initialSelectedNodesRef.current = initialSelectedNodes;
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
+
   const effectiveHost = displayHost || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1');
 
+  const editGroupName = editingGroup?.name ?? null;
+
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    const switchedGroup = open && editGroupName !== prevEditNameRef.current;
+    prevOpenRef.current = open;
+    prevEditNameRef.current = open ? editGroupName : null;
+    if (!open || (!justOpened && !switchedGroup)) return;
+
+    const curEdit = editingGroupRef.current;
+    const curSeed = initialSelectedNodesRef.current;
+    const curProviders = providersRef.current;
+
     setNodeSearch('');
     setProviderFilter('ALL');
-    if (editingGroup) {
-      setName(editingGroup.name);
-      setGroupType(editingGroup.type);
-      setSelectionMode(editingGroup.selection_mode);
-      setSelectedNodes(editingGroup.selected_nodes || []);
-      setUseProviders(editingGroup.use || []);
-      setFilterExpr(editingGroup.selection_mode === 'filter' ? editingGroup.filter || '' : '');
-      setExcludeExpr(editingGroup.exclude_filter || '');
-      setIntervalVal(String(editingGroup.interval || 300));
-      setTolerance(String(editingGroup.tolerance || 50));
+    if (curEdit) {
+      setName(curEdit.name);
+      setGroupType(curEdit.type);
+      setSelectionMode(curEdit.selection_mode);
+      setSelectedNodes(curEdit.selected_nodes || []);
+      setFilterProxies(curEdit.proxies || []);
+      setUseProviders(curEdit.use || []);
+      setFilterExpr(curEdit.selection_mode === 'filter' ? curEdit.filter || '' : '');
+      setExcludeExpr(curEdit.exclude_filter || '');
+      setIntervalVal(String(curEdit.interval || 300));
+      setTolerance(String(curEdit.tolerance || 50));
+      setStrategy(curEdit.strategy || 'consistent-hashing');
       setListeners(
-        (editingGroup.listeners || []).map((li, idx) => ({
+        (curEdit.listeners || []).map((li, idx) => ({
           id: `li-${idx}-${li.port}`,
           name: li.name,
+          autoName: !li.name || li.name === `${li.type}-${curEdit.name}-${li.port}`,
           type: li.type,
           port: String(li.port),
           listen: li.listen || '0.0.0.0',
@@ -114,15 +149,17 @@ export function GroupComposerModal({
       setName('');
       setGroupType('select');
       setSelectionMode('manual');
-      setSelectedNodes(initialSelectedNodes && initialSelectedNodes.length > 0 ? [...initialSelectedNodes] : []);
-      setUseProviders(providers.map(p => p.name));
+      setSelectedNodes(curSeed && curSeed.length > 0 ? [...curSeed] : []);
+      setFilterProxies([]);
+      setUseProviders(curProviders.map(p => p.name));
       setFilterExpr('');
       setExcludeExpr('');
       setIntervalVal('300');
       setTolerance('50');
+      setStrategy('consistent-hashing');
       setListeners([]);
     }
-  }, [open, editingGroup, initialSelectedNodes, providers]);
+  }, [open, editGroupName]);
 
   const selectableNodes = useMemo(() => {
     const q = nodeSearch.trim().toLowerCase();
@@ -138,13 +175,25 @@ export function GroupComposerModal({
     [allGroups, editingGroup],
   );
 
+  const knownNodeSet = useMemo(() => {
+    const s = new Set<string>(KNOWN_BUILTINS);
+    for (const n of nodes) s.add(n.name);
+    for (const g of otherGroups) s.add(g);
+    return s;
+  }, [nodes, otherGroups]);
+
+  const staleSelectedNodes = useMemo(
+    () => selectedNodes.filter(n => !knownNodeSet.has(n)),
+    [selectedNodes, knownNodeSet],
+  );
+
   const regexPreview = useMemo(() => {
     if (selectionMode !== 'filter') return { matched: [] as NodeItem[], error: '' };
     let incRe: RegExp | null = null;
     let excRe: RegExp | null = null;
     try {
-      if (filterExpr.trim()) incRe = new RegExp(filterExpr.trim(), 'i');
-      if (excludeExpr.trim()) excRe = new RegExp(excludeExpr.trim(), 'i');
+      if (filterExpr.trim()) incRe = compileMihomoRegex(filterExpr);
+      if (excludeExpr.trim()) excRe = compileMihomoRegex(excludeExpr);
     } catch (e) {
       return { matched: [] as NodeItem[], error: e instanceof Error ? e.message : String(e) };
     }
@@ -175,6 +224,7 @@ export function GroupComposerModal({
       {
         id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: `${ltype}-${groupSlug}-${nextPort}`,
+        autoName: true,
         type: ltype,
         port: String(nextPort),
         listen: '0.0.0.0',
@@ -186,7 +236,17 @@ export function GroupComposerModal({
   };
 
   const updateListenerDraft = (id: string, patch: Partial<ListenerDraft>) => {
-    setListeners(prev => prev.map(item => (item.id === id ? { ...item, ...patch } : item)));
+    setListeners(prev =>
+      prev.map(item => {
+        if (item.id !== id) return item;
+        const next = { ...item, ...patch };
+        if (next.autoName && (patch.type !== undefined || patch.port !== undefined)) {
+          const groupSlug = name.trim() || 'group';
+          next.name = `${next.type}-${groupSlug}-${next.port || '0'}`;
+        }
+        return next;
+      }),
+    );
   };
 
   const removeListenerDraft = (id: string) => {
@@ -199,12 +259,13 @@ export function GroupComposerModal({
       toast('请输入策略组名称');
       return;
     }
-    if (selectionMode === 'manual' && selectedNodes.length === 0) {
-      toast('请至少勾选一个节点');
+    const validSelectedNodes = selectedNodes.filter(n => knownNodeSet.has(n));
+    if (selectionMode === 'manual' && validSelectedNodes.length === 0) {
+      toast(selectedNodes.length > 0 ? '已选节点均已失效，请重新勾选有效节点' : '请至少勾选一个节点');
       return;
     }
-    if (selectionMode === 'filter' && useProviders.length === 0) {
-      toast('请至少选择一个订阅源');
+    if (selectionMode === 'filter' && useProviders.length === 0 && filterProxies.length === 0) {
+      toast('请至少选择一个订阅源或保留静态节点');
       return;
     }
     if (selectionMode === 'filter' && regexPreview.error) {
@@ -212,6 +273,12 @@ export function GroupComposerModal({
       return;
     }
 
+    const usedListenerNames = new Set(
+      allListeners
+        .filter(l => l.proxy !== (editingGroup?.name ?? ''))
+        .map(l => l.name)
+        .filter(Boolean),
+    );
     const compiledListeners: ListenerItem[] = [];
     for (const d of listeners) {
       const portNum = Number(d.port);
@@ -219,8 +286,16 @@ export function GroupComposerModal({
         toast(`代理端口无效：${d.port}`);
         return;
       }
+      const baseName = d.autoName || !d.name.trim() ? `${d.type}-${trimmedName}-${portNum}` : d.name.trim();
+      let finalName = baseName;
+      let seq = 2;
+      while (usedListenerNames.has(finalName)) {
+        finalName = `${baseName}-${seq}`;
+        seq += 1;
+      }
+      usedListenerNames.add(finalName);
       compiledListeners.push({
-        name: d.name.trim() || `${d.type}-${trimmedName}-${portNum}`,
+        name: finalName,
         type: d.type,
         port: portNum,
         listen: d.listen.trim() || '0.0.0.0',
@@ -236,13 +311,15 @@ export function GroupComposerModal({
         name: trimmedName,
         type: groupType,
         selection_mode: selectionMode,
-        selected_nodes: selectionMode === 'manual' ? selectedNodes : [],
+        selected_nodes: selectionMode === 'manual' ? validSelectedNodes : [],
         use: selectionMode === 'filter' ? useProviders : [],
+        proxies: selectionMode === 'filter' ? filterProxies : undefined,
         filter: selectionMode === 'filter' ? filterExpr.trim() : '',
         exclude_filter: selectionMode === 'filter' ? excludeExpr.trim() : '',
         url: globalTestUrl || 'https://www.gstatic.com/generate_204',
         interval: Number(interval) || 300,
         tolerance: Number(tolerance) || 50,
+        strategy: groupType === 'load-balance' ? strategy : undefined,
         listeners: compiledListeners,
       };
       const res = editingGroup
@@ -333,6 +410,22 @@ export function GroupComposerModal({
                   value={tolerance}
                   onChange={e => setTolerance(e.target.value)}
                 />
+              )}
+              {groupType === 'load-balance' && (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[12.5px] font-bold text-[var(--text)]">BALANCE STRATEGY // 均衡算法</label>
+                  <OptionGroup
+                    value={strategy}
+                    onChange={setStrategy}
+                    options={[
+                      { value: 'consistent-hashing', label: '一致性哈希' },
+                      { value: 'round-robin', label: '轮询' },
+                      ...(strategy !== 'consistent-hashing' && strategy !== 'round-robin'
+                        ? [{ value: strategy, label: strategy }]
+                        : []),
+                    ]}
+                  />
+                </div>
               )}
             </div>
             <div className="ef-mono text-[11px] text-[var(--text-3)]">
@@ -440,6 +533,36 @@ export function GroupComposerModal({
                   </Button>
                 </div>
               </div>
+
+              {/* Stale / missing selected nodes */}
+              {staleSelectedNodes.length > 0 && (
+                <div className="p-2.5 border border-[var(--warn)] bg-[var(--surface)] flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">
+                      STALE NODES // 以下 {staleSelectedNodes.length} 个已选节点当前不在订阅中（保存时将自动忽略）
+                    </span>
+                    <Button
+                      size="sm"
+                      onClick={() => setSelectedNodes(prev => prev.filter(n => knownNodeSet.has(n)))}
+                    >
+                      一键移除失效节点
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {staleSelectedNodes.map(sn => (
+                      <button
+                        key={sn}
+                        type="button"
+                        onClick={() => toggleNode(sn)}
+                        title="点击移除该失效节点"
+                        className="ef-pressable px-2 py-0.5 ef-mono text-[11px] font-bold border border-[var(--warn)] bg-[var(--surface-2)] text-[var(--warn)] cursor-pointer hover:border-[var(--danger)] hover:text-[var(--danger)]"
+                      >
+                        ✕ {sn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Builtin & other groups */}
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
@@ -553,18 +676,34 @@ export function GroupComposerModal({
                   )}
                 </div>
               </div>
+              {filterProxies.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                  <span className="ef-mono text-[var(--text-3)] mr-1">已附加静态策略:</span>
+                  {filterProxies.map(fp => (
+                    <button
+                      key={fp}
+                      type="button"
+                      onClick={() => setFilterProxies(prev => prev.filter(x => x !== fp))}
+                      title="点击移除该静态策略"
+                      className="ef-pressable px-2 py-0.5 ef-mono text-[11px] font-bold border border-[var(--accent-ui)] bg-[var(--accent-dim)] text-[var(--text)] cursor-pointer"
+                    >
+                      ✕ {fp}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <Field
                   label="FILTER // 包含正则"
                   value={filterExpr}
                   onChange={e => setFilterExpr(e.target.value)}
-                  hint="留空表示纳入所选订阅全部节点。"
+                  hint="区分大小写（与 Mihomo RE2 一致），如需忽略大小写请以 (?i) 开头；留空表示纳入全部。"
                 />
                 <Field
                   label="EXCLUDE FILTER // 排除正则"
                   value={excludeExpr}
                   onChange={e => setExcludeExpr(e.target.value)}
-                  hint="匹配该正则的节点将从策略组中排除。"
+                  hint="匹配该正则的节点将从策略组中排除（默认区分大小写）。"
                 />
               </div>
               {regexPreview.error ? (

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { NodeItem, ProviderItem } from '../../api/types';
 import { Button, Field, HeroBanner, KpiCard, Modal, OptionGroup, Panel, Switch, useDialog, useToast } from '../../components/endfield';
@@ -38,6 +38,29 @@ export function ProvidersPage({
   const [picked, setPicked] = useState<string[]>([]);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [testingNode, setTestingNode] = useState<string | null>(null);
+  const [localNodeDelays, setLocalNodeDelays] = useState<Record<string, number>>({});
+
+  // Prune picked selections against live nodes whenever nodes updates
+  useEffect(() => {
+    const liveSet = new Set(nodes.map(n => n.name));
+    setPicked(prev => {
+      const next = prev.filter(name => liveSet.has(name));
+      return next.length === prev.length ? prev : next;
+    });
+    setLocalNodeDelays(prev => {
+      if (Object.keys(prev).length === 0) return prev;
+      let changed = false;
+      const next: Record<string, number> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!liveSet.has(k)) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [nodes]);
 
   // Provider editor modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -139,6 +162,7 @@ export function ProvidersPage({
     setBusyProvider(name);
     try {
       await proxyApi.healthcheckProvider(name);
+      setLocalNodeDelays({});
       await onRefresh();
       toast(`订阅「${name}」全量测速完成`);
     } catch (e) {
@@ -152,8 +176,10 @@ export function ProvidersPage({
     setTestingNode(name);
     try {
       const res = await proxyApi.testNodeDelay(name);
+      const isTimeout = Boolean(res.timeout) || !res.delay || res.delay <= 0;
+      setLocalNodeDelays(prev => ({ ...prev, [name]: isTimeout ? 0 : Number(res.delay) }));
       await onRefresh();
-      toast(res.delay ? `${name}: ${res.delay}ms` : `${name}: 测速超时`);
+      toast(isTimeout ? `${name}: 测速超时` : `${name}: ${res.delay}ms`);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
@@ -381,6 +407,10 @@ export function ProvidersPage({
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
                 {filteredNodes.map(n => {
                   const isPicked = picked.includes(n.name);
+                  const effectiveDelay =
+                    Object.prototype.hasOwnProperty.call(localNodeDelays, n.name)
+                      ? localNodeDelays[n.name]
+                      : n.delay;
                   return (
                     <div
                       key={`${n.provider}-${n.name}`}
@@ -416,24 +446,24 @@ export function ProvidersPage({
                         disabled={!mihomoOnline || testingNode === n.name}
                         onClick={() => void handleTestSingleNode(n.name)}
                         className={`ef-pressable ef-mono text-[11px] font-bold px-2 py-1 border border-[var(--border)] bg-[var(--surface)] cursor-pointer shrink-0 hover:border-[var(--accent-ui)] ${
-                          n.delay == null
+                          effectiveDelay == null
                             ? 'text-[var(--text-2)]'
-                            : n.delay === 0
+                            : effectiveDelay === 0
                               ? 'text-[var(--danger)]'
-                              : n.delay < 150
+                              : effectiveDelay < 150
                                 ? 'text-[var(--ok)]'
-                                : n.delay < 400
+                                : effectiveDelay < 400
                                   ? 'text-[var(--warn)]'
                                   : 'text-[var(--danger)]'
                         }`}
                       >
                         {testingNode === n.name
                           ? '...'
-                          : n.delay == null
+                          : effectiveDelay == null
                             ? '测速'
-                            : n.delay === 0
+                            : effectiveDelay === 0
                               ? '超时'
-                              : `${n.delay}ms`}
+                              : `${effectiveDelay}ms`}
                       </button>
                     </div>
                   );

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Mihomo config.yaml manager: groups, exact-node selection, listeners, providers, backups."""
+"""Mihomo config.yaml manager: groups, exact-node selection, listeners, providers."""
 from __future__ import annotations
 
 import copy
-import datetime
 import os
 import re
 import secrets
 import threading
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -17,8 +17,8 @@ ALLOWED_LISTENER_TYPES = ("socks", "http", "mixed")
 ALLOWED_MODES = ("rule", "global", "direct")
 ALLOWED_LOG_LEVELS = ("debug", "info", "warning", "error", "silent")
 BUILTIN_PROXIES = ("DIRECT", "REJECT")
+KNOWN_BUILTIN_PROXIES = frozenset({"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"})
 EXACT_FILTER_RE = re.compile(r"^\^\(\?:(.+)\)\$$")
-MAX_BACKUPS = 20
 
 
 def _unescape_regex_literal(part: str) -> Optional[str]:
@@ -125,6 +125,28 @@ def _default_config() -> dict[str, Any]:
     }
 
 
+def _rewrite_rule_target(rule: str, old_target: str, new_target: str) -> str:
+    """Rewrite only the target slot of a Mihomo rule string."""
+    parts = rule.split(",")
+    if len(parts) < 2:
+        return rule
+    rtype = parts[0].strip().upper()
+    if rtype == "MATCH":
+        if parts[1].strip() == old_target:
+            parts[1] = new_target
+            return ",".join(parts)
+        return rule
+    if rtype in ("AND", "OR", "NOT"):
+        if parts[-1].strip() == old_target:
+            parts[-1] = new_target
+            return ",".join(parts)
+        return rule
+    if len(parts) >= 3 and parts[2].strip() == old_target:
+        parts[2] = new_target
+        return ",".join(parts)
+    return rule
+
+
 def _dump_yaml(cfg: dict[str, Any]) -> str:
     return yaml.safe_dump(
         cfg,
@@ -136,20 +158,19 @@ def _dump_yaml(cfg: dict[str, Any]) -> str:
 
 
 class MihomoConfigManager:
-    def __init__(self, mihomo_dir: str, backups_dir: str):
+    def __init__(self, mihomo_dir: str):
         self.mihomo_dir = os.path.abspath(mihomo_dir)
-        self.backups_dir = os.path.abspath(backups_dir)
+        self.providers_dir = os.path.join(self.mihomo_dir, "providers")
         self.config_path = os.path.join(self.mihomo_dir, "config.yaml")
         self._lock = threading.RLock()
         os.makedirs(self.mihomo_dir, exist_ok=True)
-        os.makedirs(os.path.join(self.mihomo_dir, "providers"), exist_ok=True)
-        os.makedirs(self.backups_dir, exist_ok=True)
+        os.makedirs(self.providers_dir, exist_ok=True)
         self.ensure_config()
 
     def ensure_config(self) -> None:
         with self._lock:
             if not os.path.exists(self.config_path):
-                self._write_raw_locked(_dump_yaml(_default_config()), backup=False)
+                self._write_raw_locked(_dump_yaml(_default_config()))
 
     def read_raw(self) -> str:
         with self._lock:
@@ -165,34 +186,7 @@ class MihomoConfigManager:
                 raise ValueError("config.yaml 根节点必须是 YAML 映射对象")
             return data
 
-    def _create_backup_locked(self) -> Optional[str]:
-        if not os.path.exists(self.config_path):
-            return None
-        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
-        bname = f"config-{ts}.yaml"
-        bpath = os.path.join(self.backups_dir, bname)
-        with open(self.config_path, "rb") as src, open(bpath, "wb") as dst:
-            dst.write(src.read())
-        self._prune_backups_locked()
-        return bname
-
-    def _prune_backups_locked(self) -> None:
-        try:
-            files = sorted(
-                f for f in os.listdir(self.backups_dir) if f.startswith("config-") and f.endswith(".yaml")
-            )
-            while len(files) > MAX_BACKUPS:
-                old = files.pop(0)
-                try:
-                    os.remove(os.path.join(self.backups_dir, old))
-                except OSError:
-                    pass
-        except OSError:
-            pass
-
-    def _write_raw_locked(self, content: str, backup: bool = True) -> None:
-        if backup:
-            self._create_backup_locked()
+    def _write_raw_locked(self, content: str) -> None:
         tmp = self.config_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(content)
@@ -200,10 +194,15 @@ class MihomoConfigManager:
             os.fsync(f.fileno())
         os.replace(tmp, self.config_path)
 
+    def revert_raw(self, raw_yaml: str) -> None:
+        """Restore an in-memory pre-mutation YAML snapshot back to config.yaml."""
+        with self._lock:
+            self._write_raw_locked(raw_yaml)
+
     def save_dict(self, cfg: dict[str, Any]) -> None:
         with self._lock:
             self._validate_ports(cfg)
-            self._write_raw_locked(_dump_yaml(cfg), backup=True)
+            self._write_raw_locked(_dump_yaml(cfg))
 
     def save_raw(self, raw_yaml: str) -> dict[str, Any]:
         with self._lock:
@@ -211,45 +210,47 @@ class MihomoConfigManager:
             if not isinstance(parsed, dict):
                 raise ValueError("YAML 根节点必须是键值对象")
             self._validate_ports(parsed)
-            self._write_raw_locked(raw_yaml, backup=True)
+            self._write_raw_locked(raw_yaml)
             return parsed
 
-    def list_backups(self) -> list[dict[str, Any]]:
-        with self._lock:
-            out: list[dict[str, Any]] = []
-            try:
-                files = sorted(
-                    (f for f in os.listdir(self.backups_dir) if f.startswith("config-") and f.endswith(".yaml")),
-                    reverse=True,
-                )
-            except OSError:
-                return []
-            for f in files:
-                fp = os.path.join(self.backups_dir, f)
-                try:
-                    st = os.stat(fp)
-                    out.append({
-                        "name": f,
-                        "size": st.st_size,
-                        "modified_at": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
-                    })
-                except OSError:
-                    pass
-            return out
+    def _resolve_provider_path(self, raw_path: str) -> tuple[str, str]:
+        """Validate and resolve a provider cache file path strictly inside mihomo_dir/providers."""
+        p = str(raw_path or "").strip()
+        if not p or "\x00" in p:
+            raise ValueError("订阅缓存路径无效")
+        parts = p.replace("\\", "/").split("/")
+        if ".." in parts:
+            raise ValueError("订阅缓存路径不允许包含 ..")
+        providers_root = os.path.realpath(self.providers_dir)
+        joined = p if os.path.isabs(p) else os.path.join(self.mihomo_dir, p)
+        resolved = os.path.realpath(joined)
+        try:
+            common = os.path.commonpath([providers_root, resolved])
+        except ValueError:
+            raise ValueError("订阅缓存路径必须位于 providers/ 目录内")
+        if common != providers_root or resolved == providers_root:
+            raise ValueError("订阅缓存路径必须位于 providers/ 目录内")
+        return p, resolved
 
-    def restore_backup(self, name: str) -> None:
-        with self._lock:
-            if not name or "/" in name or "\\" in name or not name.startswith("config-") or not name.endswith(".yaml"):
-                raise ValueError("无效的备份文件名")
-            bp = os.path.join(self.backups_dir, name)
-            if not os.path.isfile(bp):
-                raise ValueError("备份文件不存在")
-            with open(bp, encoding="utf-8") as f:
-                raw = f.read()
-            parsed = yaml.safe_load(raw)
-            if not isinstance(parsed, dict):
-                raise ValueError("备份文件格式无效")
-            self._write_raw_locked(raw, backup=True)
+    def read_provider_cache_nodes(self, raw_path: str) -> set[str]:
+        """Read node names from a single provider's local YAML cache file if safely inside providers/."""
+        names_set: set[str] = set()
+        try:
+            _, fp = self._resolve_provider_path(raw_path)
+        except ValueError:
+            return names_set
+        if not os.path.isfile(fp):
+            return names_set
+        try:
+            with open(fp, encoding="utf-8") as f:
+                doc = yaml.safe_load(f)
+            if isinstance(doc, dict) and isinstance(doc.get("proxies"), list):
+                for item in doc["proxies"]:
+                    if isinstance(item, dict) and item.get("name"):
+                        names_set.add(str(item["name"]))
+        except Exception:
+            pass
+        return names_set
 
     # ==================== Controller Info ====================
 
@@ -258,24 +259,35 @@ class MihomoConfigManager:
         cfg = self.load()
         ctrl = str(cfg.get("external-controller") or "127.0.0.1:9090").strip()
         secret = str(cfg.get("secret") or "")
-        if ctrl.startswith("http://") or ctrl.startswith("https://"):
-            return ctrl.rstrip("/"), secret
-        if ctrl.startswith(":"):
-            ctrl = f"127.0.0.1{ctrl}"
-        elif ctrl.startswith("0.0.0.0:"):
-            ctrl = "127.0.0.1:" + ctrl.split(":", 1)[1]
-        elif ctrl.startswith("[::]:"):
-            ctrl = "127.0.0.1:" + ctrl.split("]:", 1)[1]
-        return f"http://{ctrl}", secret
+        if "://" not in ctrl:
+            if ctrl.startswith(":"):
+                ctrl = f"http://127.0.0.1{ctrl}"
+            else:
+                ctrl = f"http://{ctrl}"
+        parsed = urlsplit(ctrl)
+        scheme = parsed.scheme or "http"
+        host = parsed.hostname or "127.0.0.1"
+        if host in ("0.0.0.0", "::", ""):
+            host = "127.0.0.1"
+        elif ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port_part = f":{parsed.port}" if parsed.port else ""
+        base_path = parsed.path.rstrip("/")
+        return f"{scheme}://{host}{port_part}{base_path}", secret
 
     def _controller_port(self, cfg: dict[str, Any]) -> Optional[int]:
         ctrl = str(cfg.get("external-controller") or "").strip()
-        if ":" in ctrl:
-            try:
-                return int(ctrl.rsplit(":", 1)[1])
-            except ValueError:
-                return None
-        return None
+        if not ctrl:
+            return None
+        if "://" not in ctrl:
+            if ctrl.startswith(":"):
+                ctrl = f"http://127.0.0.1{ctrl}"
+            else:
+                ctrl = f"http://{ctrl}"
+        try:
+            return urlsplit(ctrl).port
+        except ValueError:
+            return None
 
     def _validate_ports(self, cfg: dict[str, Any]) -> None:
         used: dict[int, str] = {}
@@ -290,17 +302,25 @@ class MihomoConfigManager:
                 used[p] = key
         cport = self._controller_port(cfg)
         if cport:
+            if cport in used:
+                raise ValueError(f"端口 {cport} 冲突：external-controller 与 {used[cport]} 重复")
             used[cport] = "external-controller"
         listeners = cfg.get("listeners") or []
         if not isinstance(listeners, list):
             raise ValueError("listeners 必须是列表")
+        seen_names: set[str] = set()
         for idx, item in enumerate(listeners):
             if not isinstance(item, dict):
                 continue
             p = int(item.get("port", 0))
             if p < 1 or p > 65535:
                 raise ValueError(f"入站规则 #{idx + 1} 端口无效：{p}")
-            label = str(item.get("name") or f"listener-{idx + 1}")
+            raw_name = str(item.get("name") or "").strip()
+            label = raw_name or f"listener-{idx + 1}"
+            if raw_name:
+                if raw_name in seen_names:
+                    raise ValueError(f"入站名称冲突：{raw_name} 重复")
+                seen_names.add(raw_name)
             if p in used:
                 raise ValueError(f"端口 {p} 冲突：{label} 与 {used[p]} 重复")
             used[p] = label
@@ -321,36 +341,66 @@ class MihomoConfigManager:
             "external_controller": str(cfg.get("external-controller") or "127.0.0.1:9090"),
         }
 
-    def update_core_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+    def update_core_and_test_url(
+        self,
+        core_patch: Optional[dict[str, Any]] = None,
+        test_url: Optional[str] = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Atomically apply core settings and/or group test_url sync in a single YAML write."""
         with self._lock:
             cfg = self.load()
-            if "mixed_port" in patch:
-                p = int(patch["mixed_port"])
-                if p < 1 or p > 65535:
-                    raise ValueError("mixed-port 必须在 1-65535 之间")
-                cfg["mixed-port"] = p
-            if "allow_lan" in patch:
-                cfg["allow-lan"] = bool(patch["allow_lan"])
-            if "bind_address" in patch:
-                cfg["bind-address"] = str(patch["bind_address"] or "*").strip()
-            if "mode" in patch:
-                m = str(patch["mode"]).strip().lower()
-                if m not in ALLOWED_MODES:
-                    raise ValueError("无效的运行模式")
-                cfg["mode"] = m
-            if "log_level" in patch:
-                lv = str(patch["log_level"]).strip().lower()
-                if lv not in ALLOWED_LOG_LEVELS:
-                    raise ValueError("无效的日志级别")
-                cfg["log-level"] = lv
-            if "ipv6" in patch:
-                cfg["ipv6"] = bool(patch["ipv6"])
-            if "unified_delay" in patch:
-                cfg["unified-delay"] = bool(patch["unified_delay"])
-            if "tcp_concurrent" in patch:
-                cfg["tcp-concurrent"] = bool(patch["tcp_concurrent"])
-            self.save_dict(cfg)
-            return self.get_core_settings()
+            changed = False
+
+            url = str(test_url or "").strip()
+            if url:
+                for g in cfg.get("proxy-groups") or []:
+                    if isinstance(g, dict) and g.get("type") in ("url-test", "fallback", "load-balance"):
+                        if g.get("url") != url:
+                            g["url"] = url
+                            changed = True
+
+            if isinstance(core_patch, dict):
+                if "mixed_port" in core_patch:
+                    p = int(core_patch["mixed_port"])
+                    if p < 1 or p > 65535:
+                        raise ValueError("mixed-port 必须在 1-65535 之间")
+                    cfg["mixed-port"] = p
+                    changed = True
+                if "allow_lan" in core_patch:
+                    cfg["allow-lan"] = bool(core_patch["allow_lan"])
+                    changed = True
+                if "bind_address" in core_patch:
+                    cfg["bind-address"] = str(core_patch["bind_address"] or "*").strip()
+                    changed = True
+                if "mode" in core_patch:
+                    m = str(core_patch["mode"]).strip().lower()
+                    if m not in ALLOWED_MODES:
+                        raise ValueError("无效的运行模式")
+                    cfg["mode"] = m
+                    changed = True
+                if "log_level" in core_patch:
+                    lv = str(core_patch["log_level"]).strip().lower()
+                    if lv not in ALLOWED_LOG_LEVELS:
+                        raise ValueError("无效的日志级别")
+                    cfg["log-level"] = lv
+                    changed = True
+                if "ipv6" in core_patch:
+                    cfg["ipv6"] = bool(core_patch["ipv6"])
+                    changed = True
+                if "unified_delay" in core_patch:
+                    cfg["unified-delay"] = bool(core_patch["unified_delay"])
+                    changed = True
+                if "tcp_concurrent" in core_patch:
+                    cfg["tcp-concurrent"] = bool(core_patch["tcp_concurrent"])
+                    changed = True
+
+            if changed:
+                self.save_dict(cfg)
+            return self.get_core_settings(), changed
+
+    def update_core_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        core_out, _ = self.update_core_and_test_url(core_patch=patch, test_url=None)
+        return core_out
 
     def list_providers(self) -> list[dict[str, Any]]:
         cfg = self.load()
@@ -389,7 +439,6 @@ class MihomoConfigManager:
             hc_enable = bool(hc_in.get("enable", True))
             hc_url = str(hc_in.get("url") or "https://www.gstatic.com/generate_204").strip()
             hc_interval = max(60, int(hc_in.get("interval") or 600))
-            path = str(payload.get("path") or f"./providers/{name}.yaml").strip()
 
             cfg = self.load()
             providers = cfg.get("proxy-providers")
@@ -397,25 +446,53 @@ class MihomoConfigManager:
                 providers = {}
                 cfg["proxy-providers"] = providers
 
-            if original_name and original_name != name:
-                if name in providers:
+            old_item: Optional[dict[str, Any]] = None
+            if original_name is not None:
+                if original_name not in providers:
+                    raise ValueError(f"订阅「{original_name}」不存在")
+                raw_old = providers.get(original_name)
+                if isinstance(raw_old, dict):
+                    old_item = raw_old
+                if original_name != name and name in providers:
                     raise ValueError(f"订阅「{name}」已存在")
-                old_item = providers.pop(original_name, None)
-                # Preserve existing provider cache file when renaming so mihomo does not lose nodes
+            elif name in providers:
+                raise ValueError(f"订阅「{name}」已存在")
+
+            raw_path_in = payload.get("path")
+            if raw_path_in is not None and str(raw_path_in).strip():
+                path = str(raw_path_in).strip()
+            elif old_item is not None and str(old_item.get("path") or "").strip():
+                old_path_str = str(old_item["path"]).strip()
+                if original_name and original_name != name and old_path_str == f"./providers/{original_name}.yaml":
+                    path = f"./providers/{name}.yaml"
+                else:
+                    path = old_path_str
+            else:
+                path = f"./providers/{name}.yaml"
+
+            path, new_fp = self._resolve_provider_path(path)
+
+            if original_name is not None and original_name != name:
+                providers.pop(original_name, None)
+                # Preserve existing provider cache file when renaming, overwriting any stale file at new_fp
                 if isinstance(old_item, dict):
                     old_rel = str(old_item.get("path") or f"./providers/{original_name}.yaml").strip()
-                    old_fp = old_rel if os.path.isabs(old_rel) else os.path.normpath(os.path.join(self.mihomo_dir, old_rel))
-                    new_fp = path if os.path.isabs(path) else os.path.normpath(os.path.join(self.mihomo_dir, path))
-                    if os.path.isfile(old_fp) and not os.path.isfile(new_fp):
+                    try:
+                        _, old_fp = self._resolve_provider_path(old_rel)
+                    except ValueError:
+                        old_fp = ""
+                    if old_fp and old_fp != new_fp and os.path.isfile(old_fp):
                         os.makedirs(os.path.dirname(new_fp), exist_ok=True)
-                        with open(old_fp, "rb") as src, open(new_fp, "wb") as dst:
+                        tmp_fp = new_fp + ".tmp"
+                        with open(old_fp, "rb") as src, open(tmp_fp, "wb") as dst:
                             dst.write(src.read())
+                            dst.flush()
+                            os.fsync(dst.fileno())
+                        os.replace(tmp_fp, new_fp)
                 # Update group `use` references
                 for g in cfg.get("proxy-groups") or []:
                     if isinstance(g, dict) and isinstance(g.get("use"), list):
                         g["use"] = [name if u == original_name else u for u in g["use"]]
-            elif not original_name and name in providers:
-                raise ValueError(f"订阅「{name}」已存在")
 
             providers[name] = {
                 "type": "http",
@@ -442,24 +519,70 @@ class MihomoConfigManager:
                 },
             }
 
-    def delete_provider(self, name: str) -> None:
+    def delete_provider(
+        self,
+        name: str,
+        provider_node_map: Optional[dict[str, set[str]]] = None,
+    ) -> None:
         with self._lock:
             cfg = self.load()
             providers = cfg.get("proxy-providers")
             if not isinstance(providers, dict) or name not in providers:
                 raise ValueError("订阅不存在")
-            del providers[name]
+            old_item = providers.pop(name)
+
             for g in cfg.get("proxy-groups") or []:
-                if isinstance(g, dict) and isinstance(g.get("use"), list):
-                    g["use"] = [u for u in g["use"] if u != name]
-                    if not g["use"]:
-                        g.pop("use", None)
-                        # Clear provider filters so fallback DIRECT is never filtered out to 0 nodes
-                        g.pop("filter", None)
-                        g.pop("exclude-filter", None)
-                        if not g.get("proxies"):
-                            g["proxies"] = ["DIRECT"]
+                if not isinstance(g, dict) or not isinstance(g.get("use"), list):
+                    continue
+                if name not in g["use"]:
+                    continue
+                g["use"] = [u for u in g["use"] if u != name]
+                if not g["use"]:
+                    g.pop("use", None)
+                    # Clear provider filters so fallback DIRECT is never filtered out to 0 nodes
+                    g.pop("filter", None)
+                    g.pop("exclude-filter", None)
+                    if not g.get("proxies"):
+                        g["proxies"] = ["DIRECT"]
+                else:
+                    exact_nodes = parse_exact_filter(str(g.get("filter") or ""))
+                    if exact_nodes is not None:
+                        rem_nodes: set[str] = set()
+                        for rem_p in g["use"]:
+                            if provider_node_map is not None and rem_p in provider_node_map:
+                                rem_nodes.update(provider_node_map[rem_p])
+                            else:
+                                rem_cfg = providers.get(rem_p)
+                                rem_rel = (
+                                    str(rem_cfg.get("path") or f"./providers/{rem_p}.yaml").strip()
+                                    if isinstance(rem_cfg, dict)
+                                    else f"./providers/{rem_p}.yaml"
+                                )
+                                rem_nodes.update(self.read_provider_cache_nodes(rem_rel))
+                        kept_exact = [n for n in exact_nodes if n in rem_nodes]
+                        if kept_exact:
+                            g["filter"] = build_exact_filter(kept_exact)
+                        else:
+                            g.pop("use", None)
+                            g.pop("filter", None)
+                            g.pop("exclude-filter", None)
+                            if not g.get("proxies"):
+                                g["proxies"] = ["DIRECT"]
+
             self.save_dict(cfg)
+
+            # Remove local cache file if safely inside providers/
+            old_rel = (
+                str(old_item.get("path") or f"./providers/{name}.yaml").strip()
+                if isinstance(old_item, dict)
+                else f"./providers/{name}.yaml"
+            )
+            try:
+                _, old_fp = self._resolve_provider_path(old_rel)
+                if os.path.isfile(old_fp):
+                    os.remove(old_fp)
+            except (ValueError, OSError):
+                pass
 
     def list_listeners(self) -> list[dict[str, Any]]:
         cfg = self.load()
@@ -564,10 +687,14 @@ class MihomoConfigManager:
                     existing_idx = i
                     break
 
-            if original_name and original_name != name:
-                if any(isinstance(g, dict) and str(g.get("name") or "") == name for g in groups):
+            if original_name is not None:
+                if existing_idx is None:
+                    raise ValueError(f"策略组「{original_name}」不存在")
+                if original_name != name and any(
+                    isinstance(g, dict) and str(g.get("name") or "") == name for g in groups
+                ):
                     raise ValueError(f"策略组「{name}」已存在")
-            elif not original_name and existing_idx is not None:
+            elif existing_idx is not None:
                 raise ValueError(f"策略组「{name}」已存在")
 
             new_group: dict[str, Any] = {
@@ -581,10 +708,24 @@ class MihomoConfigManager:
                 if not selected:
                     raise ValueError("请至少勾选一个节点或内置策略")
 
-                # Partition selected nodes into provider-backed nodes vs direct/static/group nodes
+                valid_static: set[str] = set(KNOWN_BUILTIN_PROXIES)
+                for sp in cfg.get("proxies") or []:
+                    if isinstance(sp, dict) and sp.get("name"):
+                        valid_static.add(str(sp["name"]))
+                self_names = {name}
+                if original_name:
+                    self_names.add(original_name)
+                for grp in groups:
+                    if isinstance(grp, dict) and grp.get("name"):
+                        gname_i = str(grp["name"])
+                        if gname_i not in self_names:
+                            valid_static.add(gname_i)
+
+                # Partition selected nodes into provider-backed nodes vs validated static/builtin/group targets
                 matched_providers: list[str] = []
                 provider_nodes: list[str] = []
                 static_proxies: list[str] = []
+                dropped_nodes: list[str] = []
                 for node in selected:
                     found_provs = [pname for pname, nset in provider_node_map.items() if node in nset]
                     if found_provs:
@@ -592,15 +733,18 @@ class MihomoConfigManager:
                         for p in found_provs:
                             if p not in matched_providers:
                                 matched_providers.append(p)
-                    else:
+                    elif node in valid_static:
                         static_proxies.append(node)
+                    else:
+                        dropped_nodes.append(node)
+
+                if not static_proxies and not provider_nodes:
+                    sample = ", ".join(dropped_nodes[:5])
+                    raise ValueError(f"所选节点均不存在或已从订阅中下线：{sample}")
 
                 if static_proxies:
                     new_group["proxies"] = static_proxies
                 if provider_nodes:
-                    # Fallback to all configured providers if provider_node_map missed one
-                    if not matched_providers:
-                        matched_providers = list((cfg.get("proxy-providers") or {}).keys())
                     new_group["use"] = matched_providers
                     new_group["filter"] = build_exact_filter(provider_nodes)
             else:
@@ -649,20 +793,10 @@ class MihomoConfigManager:
                         g["proxies"] = [name if p == original_name else p for p in g["proxies"]]
                 rules = cfg.get("rules")
                 if isinstance(rules, list):
-                    updated_rules = []
-                    for r in rules:
-                        if isinstance(r, str):
-                            parts = r.split(",")
-                            if len(parts) >= 2 and parts[-1].strip() == original_name:
-                                parts[-1] = name
-                                updated_rules.append(",".join(parts))
-                                continue
-                            if len(parts) >= 3 and parts[-2].strip() == original_name:
-                                parts[-2] = name
-                                updated_rules.append(",".join(parts))
-                                continue
-                        updated_rules.append(r)
-                    cfg["rules"] = updated_rules
+                    cfg["rules"] = [
+                        _rewrite_rule_target(r, original_name, name) if isinstance(r, str) else r
+                        for r in rules
+                    ]
 
             # Sync bound listeners if provided in payload
             if "listeners" in payload and isinstance(payload["listeners"], list):
@@ -761,27 +895,22 @@ class MihomoConfigManager:
             # Rewrite rules referencing the deleted group so mihomo never crashes with "Proxy not found"
             rules = cfg.get("rules")
             if isinstance(rules, list):
-                new_rules = []
-                for r in rules:
-                    if isinstance(r, str):
-                        parts = r.split(",")
-                        if len(parts) >= 2 and parts[-1].strip() == name:
-                            parts[-1] = fallback_target
-                            new_rules.append(",".join(parts))
-                            continue
-                        if len(parts) >= 3 and parts[-2].strip() == name:
-                            parts[-2] = fallback_target
-                            new_rules.append(",".join(parts))
-                            continue
-                    new_rules.append(r)
-                cfg["rules"] = new_rules
+                cfg["rules"] = [
+                    _rewrite_rule_target(r, name, fallback_target) if isinstance(r, str) else r
+                    for r in rules
+                ]
 
             cfg["proxy-groups"] = remaining_groups
-            if remove_listeners and isinstance(cfg.get("listeners"), list):
-                cfg["listeners"] = [
-                    li for li in cfg["listeners"]
-                    if not (isinstance(li, dict) and str(li.get("proxy") or "") == name)
-                ]
+            if isinstance(cfg.get("listeners"), list):
+                if remove_listeners:
+                    cfg["listeners"] = [
+                        li for li in cfg["listeners"]
+                        if not (isinstance(li, dict) and str(li.get("proxy") or "") == name)
+                    ]
+                else:
+                    for li in cfg["listeners"]:
+                        if isinstance(li, dict) and str(li.get("proxy") or "") == name:
+                            li["proxy"] = fallback_target
             self.save_dict(cfg)
 
     def save_listener(self, payload: dict[str, Any], original_port: Optional[int] = None) -> dict[str, Any]:
@@ -799,6 +928,14 @@ class MihomoConfigManager:
             name = str(payload.get("name") or f"{ltype}-{proxy}-{port}").strip()
 
             cfg = self.load()
+            valid_targets = set(KNOWN_BUILTIN_PROXIES) | {
+                str(g["name"])
+                for g in (cfg.get("proxy-groups") or [])
+                if isinstance(g, dict) and g.get("name")
+            }
+            if proxy not in valid_targets:
+                raise ValueError(f"目标策略组「{proxy}」不存在")
+
             listeners = cfg.get("listeners")
             if not isinstance(listeners, list):
                 listeners = []
@@ -831,7 +968,7 @@ class MihomoConfigManager:
                         replaced = True
                         break
                 if not replaced:
-                    listeners.append(rec)
+                    raise ValueError(f"未找到端口 {original_port} 对应的入站规则")
             else:
                 listeners.append(rec)
 

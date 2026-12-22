@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { ListenerItem, OverviewResponse, ProxyGroupItem } from '../../api/types';
 import { Button, HeroBanner, KpiCard, Panel, useDialog, useToast } from '../../components/endfield';
@@ -17,6 +17,8 @@ const STRATEGY_LABELS: Record<string, string> = {
   fallback: '故障转移',
   'load-balance': '负载均衡',
 };
+
+const NON_TESTABLE_NODES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
 
 function buildProxyUri(li: ListenerItem, host: string): string {
   const scheme = li.type === 'socks' ? 'socks5' : 'http';
@@ -53,6 +55,32 @@ export function GroupsPage({
     }
     return m;
   }, [nodes]);
+
+  useEffect(() => {
+    if (!overview) return;
+    setLocalDelays(prev => {
+      if (Object.keys(prev).length === 0) return prev;
+      const refreshed = new Set<string>();
+      for (const g of overview.groups || []) {
+        for (const n of g.runtime_nodes || []) {
+          if (n.delay != null) refreshed.add(n.name);
+        }
+      }
+      for (const n of overview.nodes || []) {
+        if (n.delay != null) refreshed.add(n.name);
+      }
+      let changed = false;
+      const next: Record<string, number> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (refreshed.has(k)) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [overview]);
 
   const resolveDelay = (name: string, rtDelay: number | null): number | null => {
     if (Object.prototype.hasOwnProperty.call(localDelays, name)) return localDelays[name];
@@ -98,12 +126,14 @@ export function GroupsPage({
       const res = await proxyApi.testGroupDelay(g.name);
       const returned = res?.delays && typeof res.delays === 'object' ? res.delays : {};
       // Mark tested group nodes: returned nodes get their ms delay, missing ones timed out (0)
+      // Skip built-in targets (DIRECT/REJECT/etc.) which do not return delay values
       const patch: Record<string, number> = {};
       for (const n of g.runtime_nodes || []) {
+        if (NON_TESTABLE_NODES.has(n.name)) continue;
         patch[n.name] = typeof returned[n.name] === 'number' ? returned[n.name] : 0;
       }
       for (const [k, v] of Object.entries(returned)) {
-        if (typeof v === 'number') patch[k] = v;
+        if (typeof v === 'number' && !NON_TESTABLE_NODES.has(k)) patch[k] = v;
       }
       setLocalDelays(prev => ({ ...prev, ...patch }));
       await onRefresh();

@@ -1,6 +1,5 @@
 import type {
   AuthMeResponse,
-  BackupItem,
   CoreSettings,
   ListenerItem,
   LogLine,
@@ -15,6 +14,13 @@ import type {
 } from './types';
 
 let onAuthRequired: ((setupRequired: boolean) => void) | null = null;
+
+const AUTH_EXEMPT_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/setup',
+  '/api/auth/status',
+  '/api/auth/me',
+]);
 
 export function setOnAuthRequired(cb: ((setupRequired: boolean) => void) | null) {
   onAuthRequired = cb;
@@ -32,7 +38,8 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   } catch {
     data = null;
   }
-  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+  const reqPath = path.split('?')[0];
+  if (res.status === 401 && !AUTH_EXEMPT_PATHS.has(reqPath)) {
     onAuthRequired?.(Boolean(data?.setup_required));
     throw new Error(data?.error || '请先登录');
   }
@@ -89,7 +96,7 @@ export const proxyApi = {
       method: 'POST',
     }),
   testNodeDelay: (nodeName: string) =>
-    req<{ name: string; delay: number | null }>('/api/nodes/delay', {
+    req<{ name: string; delay: number | null; timeout?: boolean }>('/api/nodes/delay', {
       method: 'POST',
       body: JSON.stringify({ name: nodeName }),
     }),
@@ -133,22 +140,17 @@ export const proxyApi = {
   clearLogs: () => req<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
 
   getSettings: () =>
-    req<{ core: CoreSettings; ui: UiSettings; process: ProcessStatus; backups: BackupItem[] }>('/api/settings'),
+    req<{ core: CoreSettings; ui: UiSettings; process: ProcessStatus }>('/api/settings'),
   saveSettings: (payload: { core?: Partial<CoreSettings>; ui?: Partial<UiSettings> }) =>
     req<{ core: CoreSettings; ui: UiSettings; reload: ReloadResult }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  getRawConfig: () => req<{ raw: string; backups: BackupItem[] }>('/api/config/raw'),
+  getRawConfig: () => req<{ raw: string }>('/api/config/raw'),
   saveRawConfig: (raw: string) =>
-    req<{ saved: boolean; reload: ReloadResult; backups: BackupItem[] }>('/api/config/raw', {
+    req<{ saved: boolean; reload: ReloadResult }>('/api/config/raw', {
       method: 'PUT',
       body: JSON.stringify({ raw }),
-    }),
-  restoreBackup: (name: string) =>
-    req<{ restored: string; reload: ReloadResult }>('/api/config/restore', {
-      method: 'POST',
-      body: JSON.stringify({ name }),
     }),
   reloadCore: () => req<{ reloaded: boolean }>('/api/core/reload', { method: 'POST' }),
   restartCore: () => req<{ restarting: boolean }>('/api/core/restart', { method: 'POST' }),

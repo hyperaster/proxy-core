@@ -41,6 +41,7 @@ class MihomoSupervisor:
         self._proc: Optional[subprocess.Popen[str]] = None
         self._stop_event = threading.Event()
         self._restart_requested = threading.Event()
+        self._wake_event = threading.Event()
         self._sup_thread: Optional[threading.Thread] = None
         self._traffic_thread: Optional[threading.Thread] = None
 
@@ -90,6 +91,7 @@ class MihomoSupervisor:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._wake_event.set()
         self._terminate_proc()
         if self._sup_thread and self._sup_thread.is_alive():
             self._sup_thread.join(timeout=4)
@@ -98,6 +100,7 @@ class MihomoSupervisor:
         if not self.manage_process or not self.binary_available():
             raise MihomoError("当前环境未托管 mihomo 进程，无法重启内核", status=400)
         self._restart_requested.set()
+        self._wake_event.set()
         self._terminate_proc()
 
     def _terminate_proc(self) -> None:
@@ -122,6 +125,7 @@ class MihomoSupervisor:
         backoff = 1.0
         while not self._stop_event.is_set():
             self._restart_requested.clear()
+            self._wake_event.clear()
             self.cfg_mgr.ensure_config()
             cmd = [self.binary, "-d", self.cfg_mgr.mihomo_dir]
             self._append_log("info", f"启动 mihomo 内核: {' '.join(cmd)}")
@@ -135,21 +139,24 @@ class MihomoSupervisor:
                 )
             except Exception as e:
                 self._append_log("error", f"启动 mihomo 失败: {e}")
-                time.sleep(min(backoff, 10.0))
-                backoff = min(backoff * 2, 10.0)
+                self._wake_event.wait(min(backoff, 10.0))
+                if self._restart_requested.is_set():
+                    backoff = 1.0
+                else:
+                    backoff = min(backoff * 2, 10.0)
                 continue
 
+            spawn_time = time.time()
             with self._proc_lock:
                 self._proc = proc
-                self._started_at = time.time()
-            backoff = 1.0
+                self._started_at = spawn_time
 
             assert proc.stdout is not None
             try:
                 for raw_line in proc.stdout:
                     lv = "info"
                     low = raw_line.lower()
-                    if "level=error" in low or "error" in low[:24]:
+                    if "level=fatal" in low or "level=error" in low or "fatal" in low[:24] or "error" in low[:24]:
                         lv = "error"
                     elif "level=warning" in low or "warn" in low[:24]:
                         lv = "warning"
@@ -160,21 +167,28 @@ class MihomoSupervisor:
                 pass
 
             rc = proc.wait()
+            alive_sec = time.time() - spawn_time
             with self._proc_lock:
                 self._proc = None
 
             if self._stop_event.is_set():
                 break
+            if alive_sec >= 10.0:
+                backoff = 1.0
             if self._restart_requested.is_set():
+                backoff = 1.0
                 self._append_log("info", "mihomo 内核正在按指令重启...")
                 self._restart_count += 1
-                time.sleep(0.3)
+                self._stop_event.wait(0.3)
                 continue
 
             self._restart_count += 1
             self._append_log("warning", f"mihomo 进程退出 (code={rc})，{backoff:.1f}s 后自动拉起")
-            self._stop_event.wait(backoff)
-            backoff = min(backoff * 2, 10.0)
+            self._wake_event.wait(backoff)
+            if self._restart_requested.is_set():
+                backoff = 1.0
+            elif not self._stop_event.is_set():
+                backoff = min(backoff * 2, 10.0)
 
     def _traffic_loop(self) -> None:
         """Stream 1Hz traffic samples from mihomo /traffic without blocking HTTP handlers."""
@@ -230,8 +244,9 @@ class MihomoSupervisor:
         path: str,
         body: Any = None,
         timeout: float = 8.0,
+        endpoint_override: Optional[tuple[str, str]] = None,
     ) -> Any:
-        base, secret = self.cfg_mgr.get_controller_endpoint()
+        base, secret = endpoint_override if endpoint_override is not None else self.cfg_mgr.get_controller_endpoint()
         url = f"{base}{path}"
         hdrs: dict[str, str] = {}
         if secret:
@@ -262,9 +277,12 @@ class MihomoSupervisor:
         except Exception as e:
             raise MihomoError(f"无法连接 mihomo 控制接口: {e}", status=503)
 
-    def get_version(self) -> Optional[dict[str, Any]]:
+    def get_version(
+        self,
+        endpoint_override: Optional[tuple[str, str]] = None,
+    ) -> Optional[dict[str, Any]]:
         try:
-            return self.api_request("GET", "/version", timeout=2.5)
+            return self.api_request("GET", "/version", timeout=2.5, endpoint_override=endpoint_override)
         except MihomoError:
             return None
 
@@ -312,16 +330,26 @@ class MihomoSupervisor:
     def patch_runtime_config(self, patch: dict[str, Any]) -> Any:
         return self.api_request("PATCH", "/configs", patch, timeout=5.0)
 
-    def reload_config(self) -> dict[str, Any]:
+    def reload_config(
+        self,
+        endpoint_override: Optional[tuple[str, str]] = None,
+    ) -> dict[str, Any]:
         return self.api_request(
             "PUT",
             "/configs?force=true",
             {"path": self.cfg_mgr.config_path},
             timeout=15.0,
+            endpoint_override=endpoint_override,
         )
 
+    def read_single_provider_cache(self, prov: dict[str, Any]) -> set[str]:
+        """Parse local cached YAML for a single configured provider."""
+        pname = str(prov.get("name") or "")
+        rel = str(prov.get("path") or f"./providers/{pname}.yaml").strip()
+        return self.cfg_mgr.read_provider_cache_nodes(rel)
+
     def get_provider_node_map(self) -> dict[str, set[str]]:
-        """Map provider_name -> set of node names from live mihomo API (fallback to cached yaml files)."""
+        """Map provider_name -> set of node names from live mihomo API, with per-provider disk fallback."""
         result: dict[str, set[str]] = {}
         try:
             data = self.get_providers()
@@ -338,28 +366,14 @@ class MihomoSupervisor:
                         if isinstance(p, dict) and p.get("name")
                     }
                     result[str(pname)] = names
-                if result:
-                    return result
         except Exception:
             pass
 
-        # Fallback: parse local cached provider files under mihomo_dir/providers/
-        import yaml
-
+        # Per-provider disk YAML fallback for any configured provider missing or empty in live API
         for prov in self.cfg_mgr.list_providers():
             pname = prov["name"]
-            rel = prov.get("path") or f"./providers/{pname}.yaml"
-            fp = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(self.cfg_mgr.mihomo_dir, rel))
-            names_set: set[str] = set()
-            if os.path.isfile(fp):
-                try:
-                    with open(fp, encoding="utf-8") as f:
-                        doc = yaml.safe_load(f)
-                    if isinstance(doc, dict) and isinstance(doc.get("proxies"), list):
-                        for item in doc["proxies"]:
-                            if isinstance(item, dict) and item.get("name"):
-                                names_set.add(str(item["name"]))
-                except Exception:
-                    pass
-            result[pname] = names_set
+            if pname not in result or not result[pname]:
+                cached = self.read_single_provider_cache(prov)
+                if cached or pname not in result:
+                    result[pname] = cached
         return result

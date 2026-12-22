@@ -25,10 +25,8 @@ class DataStore:
     def __init__(self, data_dir: str):
         self.data_dir = os.path.abspath(data_dir)
         self._lock = threading.RLock()
-        for sub in ("hub", "backups"):
-            os.makedirs(os.path.join(self.data_dir, sub), exist_ok=True)
+        os.makedirs(os.path.join(self.data_dir, "hub"), exist_ok=True)
         self.hub_dir = os.path.join(self.data_dir, "hub")
-        self.backups_dir = os.path.join(self.data_dir, "backups")
         self.settings_path = os.path.join(self.hub_dir, "settings.json")
         self.users_path = os.path.join(self.hub_dir, "users.json")
         self.secret_path = os.path.join(self.hub_dir, "auth_secret.json")
@@ -122,6 +120,27 @@ class DataStore:
                 if str(u.get("username", "")).strip().lower() == target:
                     return dict(u) if include_secrets else self._pub_user(u)
             return None
+
+    def setup_admin(self, username: str, password_hash: str) -> dict[str, Any]:
+        """Atomically create the initial admin user only if no users exist yet."""
+        uname = username.strip()
+        if not uname or len(uname) > 48 or any(ch.isspace() for ch in uname):
+            raise ValueError("用户名不能为空、不可包含空格且不超过 48 个字符")
+        with self._lock:
+            users = self._load_users_raw()
+            if len(users) > 0:
+                raise PermissionError("系统已完成初始化")
+            rec = {
+                "id": 1,
+                "username": uname,
+                "password_hash": password_hash,
+                "is_admin": True,
+                "token_version": 1,
+                "created_at": now_iso(),
+            }
+            users.append(rec)
+            self.write_json(self.users_path, users)
+            return self._pub_user(rec)
 
     def create_user(self, username: str, password_hash: str, is_admin: bool = False) -> dict[str, Any]:
         uname = username.strip()

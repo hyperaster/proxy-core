@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
-import type { BackupItem, CoreSettings, ProcessStatus, UiSettings, UserInfo } from '../../api/types';
+import type { CoreSettings, ProcessStatus, UiSettings, UserInfo } from '../../api/types';
 import { Button, Field, HeroBanner, OptionGroup, Panel, PrefRow, Switch, useDialog, useToast } from '../../components/endfield';
 
 interface SettingsPageProps {
@@ -8,18 +8,19 @@ interface SettingsPageProps {
   onRefreshOverview: () => Promise<void>;
   onUserUpdated: (u: UserInfo) => void;
   onLogout: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout }: SettingsPageProps) {
+export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout, onDirtyChange }: SettingsPageProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
 
   const [core, setCore] = useState<CoreSettings | null>(null);
   const [savedCore, setSavedCore] = useState<CoreSettings | null>(null);
+  const [mixedPortDraft, setMixedPortDraft] = useState('7890');
   const [ui, setUi] = useState<UiSettings | null>(null);
   const [savedUi, setSavedUi] = useState<UiSettings | null>(null);
   const [proc, setProc] = useState<ProcessStatus | null>(null);
-  const [backups, setBackups] = useState<BackupItem[]>([]);
   const [rawYaml, setRawYaml] = useState('');
   const [rawDirty, setRawDirty] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -34,10 +35,10 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
       const [st, raw] = await Promise.all([proxyApi.getSettings(), proxyApi.getRawConfig()]);
       setCore(st.core);
       setSavedCore(st.core);
+      setMixedPortDraft(String(st.core.mixed_port));
       setUi(st.ui);
       setSavedUi(st.ui);
       setProc(st.process);
-      setBackups(st.backups || []);
       setRawYaml(raw.raw || '');
       setRawDirty(false);
     } catch (e) {
@@ -51,8 +52,22 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
 
   const settingsDirty = useMemo(() => {
     if (!core || !savedCore || !ui || !savedUi) return false;
-    return JSON.stringify(core) !== JSON.stringify(savedCore) || JSON.stringify(ui) !== JSON.stringify(savedUi);
-  }, [core, savedCore, ui, savedUi]);
+    return (
+      mixedPortDraft !== String(savedCore.mixed_port) ||
+      JSON.stringify(core) !== JSON.stringify(savedCore) ||
+      JSON.stringify(ui) !== JSON.stringify(savedUi)
+    );
+  }, [core, savedCore, ui, savedUi, mixedPortDraft]);
+
+  useEffect(() => {
+    onDirtyChange?.(settingsDirty || rawDirty);
+  }, [settingsDirty, rawDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   // Warn before closing tab with unsaved settings or raw YAML edits
   useEffect(() => {
@@ -67,11 +82,30 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
 
   const handleSaveSettings = async () => {
     if (!core || !ui) return;
+    const portTrim = mixedPortDraft.trim();
+    const portNum = Number(portTrim);
+    if (!portTrim || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      toast('默认混合端口必须为 1-65535 之间的整数');
+      return;
+    }
     setSavingSettings(true);
     try {
-      await proxyApi.saveSettings({ core, ui });
+      const nextCorePayload: CoreSettings = { ...core, mixed_port: portNum };
+      const res = await proxyApi.saveSettings({ core: nextCorePayload, ui });
+      setCore(res.core);
+      setSavedCore(res.core);
+      setMixedPortDraft(String(res.core.mixed_port));
+      setUi(res.ui);
+      setSavedUi(res.ui);
       toast('核心参数与控制台偏好已保存');
-      await Promise.all([loadAll(), onRefreshOverview()]);
+      // Only refresh rawYaml if user does not have unsaved edits in Panel 02
+      if (!rawDirty) {
+        try {
+          const raw = await proxyApi.getRawConfig();
+          setRawYaml(raw.raw || '');
+        } catch {}
+      }
+      await onRefreshOverview();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
@@ -83,31 +117,31 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
     setSavingRaw(true);
     try {
       const res = await proxyApi.saveRawConfig(rawYaml);
-      setBackups(res.backups || []);
       setRawDirty(false);
-      toast(res.reload?.reloaded ? 'config.yaml 已保存并热重载生效' : 'config.yaml 已保存');
+      toast(
+        res.reload?.restarted
+          ? 'config.yaml 已保存并已重启内核应用控制端变更'
+          : res.reload?.reloaded
+            ? 'config.yaml 已保存并热重载生效'
+            : 'config.yaml 已保存',
+      );
+      // Refresh core/savedCore without clobbering unsaved edits in Panel 01
+      try {
+        const st = await proxyApi.getSettings();
+        setSavedCore(st.core);
+        setSavedUi(st.ui);
+        setProc(st.process);
+        if (!settingsDirty) {
+          setCore(st.core);
+          setUi(st.ui);
+          setMixedPortDraft(String(st.core.mixed_port));
+        }
+      } catch {}
       await onRefreshOverview();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
       setSavingRaw(false);
-    }
-  };
-
-  const handleRestore = async (b: BackupItem) => {
-    const ok = await confirm({
-      title: `恢复历史备份「${b.name}」`,
-      message: '当前配置将先自动备份，随后回滚为选中的历史快照并触发热重载。',
-      confirmLabel: '确认恢复',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await proxyApi.restoreBackup(b.name);
-      toast(`已恢复备份 ${b.name}`);
-      await Promise.all([loadAll(), onRefreshOverview()]);
-    } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -210,6 +244,7 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
                       { value: 'warning', label: 'WARN' },
                       { value: 'error', label: 'ERROR' },
                       { value: 'debug', label: 'DEBUG' },
+                      { value: 'silent', label: 'SILENT' },
                     ]}
                   />
                 }
@@ -271,8 +306,8 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
               <Field
                 label="MIXED PORT // 默认混合端口"
                 type="number"
-                value={String(core.mixed_port)}
-                onChange={e => setCore({ ...core, mixed_port: Number(e.target.value) || 7890 })}
+                value={mixedPortDraft}
+                onChange={e => setMixedPortDraft(e.target.value)}
               />
               <Field
                 label="DISPLAY HOST // 复制代理地址的主机名"
@@ -301,8 +336,8 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
 
       <Panel
         idx="02"
-        title="CONFIG.YAML // 原始配置与历史快照"
-        tag={rawDirty ? 'UNSAVED' : `${backups.length} BACKUPS`}
+        title="CONFIG.YAML // 原始配置"
+        tag={rawDirty ? 'UNSAVED' : 'YAML'}
         tagTone={rawDirty ? 'warn' : ''}
       >
         <div className="flex flex-col gap-3">
@@ -317,36 +352,12 @@ export function SettingsPage({ user, onRefreshOverview, onUserUpdated, onLogout 
           />
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-[12px] text-[var(--text-3)]">
-              保存前将自动校验 YAML 语法与端口冲突，并留存历史快照。
+              保存前将自动校验 YAML 语法与端口冲突，若内核校验拒绝将自动恢复原配置。
             </span>
             <Button variant="accent" onClick={() => void handleSaveRaw()} disabled={savingRaw}>
               {savingRaw ? '校验并保存...' : rawDirty ? '保存原始配置并热重载 · 有未保存改动' : '保存原始配置并热重载'}
             </Button>
           </div>
-
-          {backups.length > 0 && (
-            <div className="pt-3 border-t border-[var(--border)] flex flex-col gap-2">
-              <div className="ef-mono text-[11px] font-bold text-[var(--text-3)]">AUTO BACKUPS // 最近快照</div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {backups.slice(0, 6).map(b => (
-                  <div
-                    key={b.name}
-                    className="px-3 py-2 border border-[var(--border)] bg-[var(--surface-2)] flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="ef-mono text-[11.5px] font-bold text-[var(--text)] truncate">{b.name}</div>
-                      <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
-                        {b.modified_at} · {b.size} B
-                      </div>
-                    </div>
-                    <Button size="sm" onClick={() => void handleRestore(b)}>
-                      恢复
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </Panel>
 
