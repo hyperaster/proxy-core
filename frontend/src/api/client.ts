@@ -68,6 +68,11 @@ export const proxyApi = {
       method: 'POST',
       body: JSON.stringify({ current_password, new_password }),
     }),
+  changeUsername: (username: string) =>
+    req<{ ok: boolean; user: UserInfo; token?: string }>('/api/auth/username', {
+      method: 'POST',
+      body: JSON.stringify({ username }),
+    }),
 
   overview: () => req<OverviewResponse>('/api/overview'),
 

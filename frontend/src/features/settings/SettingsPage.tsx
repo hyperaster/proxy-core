@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
-import type { CoreSettings, ProcessStatus, UiSettings, UserInfo } from '../../api/types';
+import type { CoreSettings, ProcessStatus, UiSettings } from '../../api/types';
 import {
   Button,
   Dropdown,
@@ -16,19 +16,15 @@ import {
 } from '../../components/endfield';
 
 interface SettingsPageProps {
-  user: UserInfo;
   groupNames?: string[];
   onRefreshOverview: () => Promise<void>;
-  onUserUpdated: (u: UserInfo) => void;
   onLogout: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function SettingsPage({
-  user,
   groupNames = [],
   onRefreshOverview,
-  onUserUpdated,
   onLogout,
   onDirtyChange,
 }: SettingsPageProps) {
@@ -44,10 +40,6 @@ export function SettingsPage({
   const [proc, setProc] = useState<ProcessStatus | null>(null);
   const [fetchedGroups, setFetchedGroups] = useState<string[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
-
-  // Admin account password
-  const [curPw, setCurPw] = useState('');
-  const [newPw, setNewPw] = useState('');
 
   const loadAll = useCallback(async () => {
     try {
@@ -179,25 +171,12 @@ export function SettingsPage({
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await proxyApi.changePassword(curPw, newPw);
-      setCurPw('');
-      setNewPw('');
-      onUserUpdated(res.user);
-      toast('密码已更新，其余旧会话已自动失效');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="SECTOR 04 // SYSTEM & CORE CONTROL"
         title="SYSTEM // 核心与系统设置"
-        desc="调整 MIHOMO 全局网络与分流规则参数、配置复制代理地址的主机名与管理员账号安全。"
+        desc="调整 MIHOMO 全局网络与分流规则参数、配置复制代理地址的主机名与测速探测选项。"
         actions={
           <>
             {proc?.managed && (
@@ -370,43 +349,6 @@ export function SettingsPage({
           </div>
         </Panel>
       )}
-
-      <Panel
-        idx="02"
-        title="ACCOUNT // 管理员账号安全"
-        tag={`${user.username} · ADMIN`}
-        tagTone="ok"
-      >
-        <div className="flex flex-col gap-2.5">
-          <div className="text-[13px] font-extrabold text-[var(--text)] border-l-[3px] border-l-[var(--accent-ui)] pl-2.5">
-            修改管理员密码
-          </div>
-          <form onSubmit={handleChangePassword} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-            <Field
-              label="当前密码"
-              passwordToggle
-              autoComplete="current-password"
-              value={curPw}
-              onChange={e => setCurPw(e.target.value)}
-              required
-            />
-            <Field
-              label="新密码（至少 6 位）"
-              passwordToggle
-              autoComplete="new-password"
-              value={newPw}
-              onChange={e => setNewPw(e.target.value)}
-              minLength={6}
-              required
-            />
-            <div>
-              <Button type="submit" variant="accent">
-                保存新密码
-              </Button>
-            </div>
-          </form>
-        </div>
-      </Panel>
     </section>
   );
 }

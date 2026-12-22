@@ -14,7 +14,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -404,6 +404,25 @@ def create_server(
                         self._send_json(400, {"error": "当前密码不正确"})
                         return
                     updated = store.update_user(user["id"], password_hash=hash_password(new_pw))
+                    tok = auth.sign_token(updated)
+                    self._send_json(
+                        200,
+                        {"ok": True, "user": store.get_user_by_id(user["id"]), "token": tok},
+                        {"Set-Cookie": auth.build_set_cookie(tok)},
+                    )
+                    return
+
+                if path == "/api/auth/username" and method == "POST":
+                    user = self._require_auth()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    new_username = str(body.get("username") or "").strip()
+                    try:
+                        updated = store.update_user(user["id"], username=new_username)
+                    except ValueError as e:
+                        self._send_json(400, {"error": str(e)})
+                        return
                     tok = auth.sign_token(updated)
                     self._send_json(
                         200,

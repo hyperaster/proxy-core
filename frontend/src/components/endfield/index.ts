@@ -1,3 +1,4 @@
+export { AccountMenu, type AccountMenuProps } from './AccountMenu';
 export { AppShell, type NavItem } from './AppShell';
 export { Button, type ButtonProps } from './Button';
 export { CloseRedButton } from './CloseRedButton';

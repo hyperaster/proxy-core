@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { proxyApi, setOnAuthRequired } from './api/client';
 import type { AuthMeResponse, OverviewResponse, ProxyGroupItem, UserInfo } from './api/types';
-import { AppShell, DialogProvider, ToastProvider, useDialog, useToast, type NavItem } from './components/endfield';
+import { AccountMenu, AppShell, DialogProvider, ToastProvider, useDialog, useToast, type NavItem } from './components/endfield';
 import { AuthGate } from './features/auth/AuthGate';
 import { GroupComposerModal } from './features/groups/GroupComposerModal';
 import { GroupsPage } from './features/groups/GroupsPage';
@@ -149,7 +149,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.2.2"
+      brandVersion="V0.2.3"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -160,14 +160,18 @@ function ProxyHubWorkspace({
       themePref={themePref}
       onToggleTheme={onToggleTheme}
       topbarRight={
-        <span className="inline-flex items-center gap-1.5 h-[30px] px-2 sm:px-2.5 ef-mono text-[11px] font-bold border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] max-w-[96px] sm:max-w-[130px] truncate">
-          <span
-            className={`w-[7px] h-[7px] shrink-0 ${
-              overview?.mihomo_online ? 'bg-[var(--ok)]' : 'bg-[var(--warn)]'
-            }`}
-          />
-          <span className="truncate">{user.username}</span>
-        </span>
+        <AccountMenu
+          username={user.username}
+          statusTone={overview?.mihomo_online ? 'ok' : 'warn'}
+          onChangeUsername={async nextName => {
+            const res = await proxyApi.changeUsername(nextName);
+            onUserUpdated(res.user);
+          }}
+          onChangePassword={async (curPw, newPw) => {
+            const res = await proxyApi.changePassword(curPw, newPw);
+            onUserUpdated(res.user);
+          }}
+        />
       }
       sysMeta={SYS_META}
     >
@@ -200,10 +204,8 @@ function ProxyHubWorkspace({
 
       {activeTab === 'settings' && (
         <SettingsPage
-          user={user}
           groupNames={(overview?.groups || []).map(g => g.name)}
           onRefreshOverview={loadOverview}
-          onUserUpdated={onUserUpdated}
           onLogout={onLogout}
           onDirtyChange={setSettingsHasUnsaved}
         />

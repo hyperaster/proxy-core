@@ -47,6 +47,7 @@ export function AppShell({
 }: AppShellProps) {
   const activeNav = navItems.find(n => n.id === activeTab) || navItems[0];
   const effectivePref: ThemePref = themePref ?? theme;
+  const isManualTheme = effectivePref === 'dark' || effectivePref === 'light';
   const themeLabel = effectivePref === 'system' ? 'AUTO' : effectivePref.toUpperCase();
   const themeTooltip =
     effectivePref === 'system'
@@ -101,7 +102,11 @@ export function AppShell({
               type="button"
               onClick={onToggleTheme}
               title={themeTooltip}
-              className="ef-icon-btn ef-pressable h-[30px] px-2.5 sm:px-3 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] ef-mono text-[11px] font-bold tracking-[0.08em] cursor-pointer hover:border-[var(--accent-ui)] hover:text-[var(--accent-ui)]"
+              className={`ef-icon-btn ef-pressable h-[30px] px-2.5 sm:px-3 border ef-mono text-[11px] font-bold tracking-[0.08em] cursor-pointer ${
+                isManualTheme
+                  ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)] hover:bg-[var(--accent-ui-hover)] hover:border-[var(--accent-ui-hover)]'
+                  : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] hover:border-[var(--accent-ui)] hover:text-[var(--accent-ui)]'
+              }`}
             >
               {themeLabel}
             </button>
