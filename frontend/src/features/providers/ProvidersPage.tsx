@@ -389,18 +389,7 @@ export function ProvidersPage({
                 {nodes.length === 0 ? (
                   '暂无节点数据，请先添加并更新订阅源。'
                 ) : (
-                  <div className="flex flex-col items-center gap-2">
-                    <span>当前筛选条件下无匹配节点。</span>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setSearch('');
-                        setProviderFilter('ALL');
-                      }}
-                    >
-                      重置筛选
-                    </Button>
-                  </div>
+                  <span>当前筛选条件下无匹配节点。</span>
                 )}
               </div>
             ) : (

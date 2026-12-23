@@ -201,12 +201,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
                 {connections.length === 0 ? (
                   '当前无活跃连接。'
                 ) : (
-                  <div className="flex flex-col items-center gap-2">
-                    <span>当前筛选无匹配连接。</span>
-                    <Button size="sm" onClick={() => setConnSearch('')}>
-                      重置筛选
-                    </Button>
-                  </div>
+                  <span>当前筛选无匹配连接。</span>
                 )}
               </div>
             ) : (

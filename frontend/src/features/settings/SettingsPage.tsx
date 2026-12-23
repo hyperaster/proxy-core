@@ -6,6 +6,7 @@ import {
   Dropdown,
   Field,
   HeroBanner,
+  KpiCard,
   OptionGroup,
   Panel,
   PrefRow,
@@ -202,6 +203,31 @@ export function SettingsPage({
           </>
         }
       />
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <KpiCard
+          label="CORE // 内核进程"
+          value={proc?.running ? 'RUNNING' : 'STOPPED'}
+          sub={proc?.pid ? `PID ${proc.pid} · MIHOMO 运行态` : 'MIHOMO 内核守护状态'}
+        />
+        <KpiCard
+          label="MODE // 分流模式"
+          value={(core?.mode || 'rule').toUpperCase()}
+          sub={core?.cn_direct ? '中国大陆直连已启用' : '全流量按默认出口分流'}
+          accentGreen
+        />
+        <KpiCard
+          label="PORT // 混合端口"
+          value={core?.mixed_port ?? '—'}
+          sub="全局 HTTP / SOCKS5 入口"
+        />
+        <KpiCard
+          label="GROUPS // 策略分组"
+          value={effectiveGroupNames.length}
+          sub={settingsDirty ? '存在未保存的配置改动' : '核心参数已同步'}
+          accentGreen
+        />
+      </div>
 
       {core && ui && (
         <Panel
