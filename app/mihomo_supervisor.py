@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
+from app import ntfy
 from app.mihomo_config import MihomoConfigManager
 
 
@@ -31,10 +32,14 @@ class MihomoSupervisor:
         cfg_mgr: MihomoConfigManager,
         binary: str = "mihomo",
         manage_process: bool = True,
+        store: Any = None,
+        traffic_store: Any = None,
     ):
         self.cfg_mgr = cfg_mgr
         self.binary = binary
         self.manage_process = manage_process
+        self.store = store
+        self.traffic_store = traffic_store
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         self._proc_lock = threading.RLock()
@@ -44,6 +49,7 @@ class MihomoSupervisor:
         self._wake_event = threading.Event()
         self._sup_thread: Optional[threading.Thread] = None
         self._traffic_thread: Optional[threading.Thread] = None
+        self._patrol_thread: Optional[threading.Thread] = None
 
         self._logs: collections.deque[dict[str, str]] = collections.deque(maxlen=500)
         self._logs_lock = threading.Lock()
@@ -53,6 +59,8 @@ class MihomoSupervisor:
         self._traffic_lock = threading.Lock()
         self._started_at: float = 0.0
         self._restart_count: int = 0
+        self._alert_sent: dict[str, float] = {}
+        self._alert_lock = threading.Lock()
 
     def _append_log(self, level: str, payload: str) -> None:
         line = payload.strip()
@@ -88,6 +96,10 @@ class MihomoSupervisor:
             target=self._traffic_loop, name="mihomo-traffic", daemon=True
         )
         self._traffic_thread.start()
+        self._patrol_thread = threading.Thread(
+            target=self._patrol_loop, name="mihomo-patrol", daemon=True
+        )
+        self._patrol_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -95,6 +107,11 @@ class MihomoSupervisor:
         self._terminate_proc()
         if self._sup_thread and self._sup_thread.is_alive():
             self._sup_thread.join(timeout=4)
+        if self.traffic_store is not None:
+            try:
+                self.traffic_store.flush()
+            except Exception:
+                pass
 
     def restart(self) -> None:
         if not self.manage_process or not self.binary_available():
@@ -184,6 +201,14 @@ class MihomoSupervisor:
 
             self._restart_count += 1
             self._append_log("warning", f"mihomo 进程退出 (code={rc})，{backoff:.1f}s 后自动拉起")
+            self._notify_alert(
+                key="mihomo-crash",
+                cooldown_sec=300.0,
+                title="PROXY HUB // 内核异常退出",
+                message=f"mihomo 进程意外退出 (exit={rc})，累计重启 {self._restart_count} 次，系统将在 {backoff:.1f}s 后自动拉起。",
+                tags="warning,rotating_light",
+                priority=4,
+            )
             self._wake_event.wait(backoff)
             if self._restart_requested.is_set():
                 backoff = 1.0
@@ -206,9 +231,13 @@ class MihomoSupervisor:
                             continue
                         try:
                             data = json.loads(line)
+                            up_v = int(data.get("up", 0))
+                            down_v = int(data.get("down", 0))
                             with self._traffic_lock:
-                                self._traffic["up"] = int(data.get("up", 0))
-                                self._traffic["down"] = int(data.get("down", 0))
+                                self._traffic["up"] = up_v
+                                self._traffic["down"] = down_v
+                            if self.traffic_store is not None:
+                                self.traffic_store.record_sample(up_v, down_v)
                         except Exception:
                             pass
             except Exception:
@@ -217,9 +246,142 @@ class MihomoSupervisor:
                     self._traffic["down"] = 0
                 self._stop_event.wait(2.5)
 
+    def _notify_alert(
+        self,
+        key: str,
+        cooldown_sec: float,
+        title: str,
+        message: str,
+        tags: str = "warning",
+        priority: int = 3,
+    ) -> None:
+        if self.store is None:
+            return
+        now = time.time()
+        with self._alert_lock:
+            last = self._alert_sent.get(key, 0.0)
+            if now - last < cooldown_sec:
+                return
+            self._alert_sent[key] = now
+        try:
+            cfg = self.store.get_settings()
+            if cfg.get("ntfy_enabled"):
+                ok, info = ntfy.push(cfg, title=title, message=message, tags=tags, priority=priority)
+                if not ok:
+                    self._append_log("warning", f"NTFY 告警推送未送达 ({key}): {info}")
+        except Exception:
+            pass
+
+    def _sample_memory_once(self) -> None:
+        try:
+            base, secret = self.cfg_mgr.get_controller_endpoint()
+            hdrs = {"Authorization": f"Bearer {secret}"} if secret else {}
+            req = urllib.request.Request(f"{base}/memory", headers=hdrs, method="GET")
+            with self._opener.open(req, timeout=3.0) as resp:
+                raw_line = resp.readline()
+            if raw_line:
+                data = json.loads(raw_line.decode("utf-8", errors="ignore").strip())
+                with self._traffic_lock:
+                    self._memory["inuse"] = int(data.get("inuse", 0))
+                    self._memory["oslimit"] = int(data.get("oslimit", 0))
+        except Exception:
+            pass
+
+    def _patrol_providers_once(self) -> None:
+        if self.store is None:
+            return
+        cfg = self.store.get_settings()
+        if not cfg.get("ntfy_enabled"):
+            return
+        expiry_days = int(cfg.get("expiry_alert_days", 7))
+        traffic_pct = int(cfg.get("traffic_alert_pct", 85))
+        today = datetime.datetime.now().strftime("%Y-%m-%d")
+        now_ts = time.time()
+        try:
+            raw = self.get_providers()
+        except Exception:
+            return
+        provs = raw.get("providers") if isinstance(raw, dict) else {}
+        if not isinstance(provs, dict):
+            return
+        configured = {p["name"] for p in self.cfg_mgr.list_providers()}
+        for pname, info in provs.items():
+            if pname not in configured or not isinstance(info, dict):
+                continue
+            proxies = info.get("proxies") or []
+            if len(proxies) == 0:
+                self._notify_alert(
+                    key=f"prov-empty-{pname}-{today}",
+                    cooldown_sec=86400.0,
+                    title=f"PROXY HUB // 订阅「{pname}」无可用节点",
+                    message=f"订阅源 {pname} 当前节点数为 0，请检查订阅地址或手动刷新。",
+                    tags="warning",
+                    priority=4,
+                )
+            sub = info.get("subscriptionInfo") or {}
+            if not isinstance(sub, dict):
+                continue
+            exp = int(sub.get("Expire") or 0)
+            if exp > 0:
+                days_left = (exp - now_ts) / 86400.0
+                if days_left <= 0:
+                    self._notify_alert(
+                        key=f"prov-expired-{pname}-{today}",
+                        cooldown_sec=86400.0,
+                        title=f"PROXY HUB // 订阅「{pname}」已过期",
+                        message=f"订阅源 {pname} 已于 {datetime.datetime.fromtimestamp(exp).strftime('%Y-%m-%d')} 到期，请及时续费。",
+                        tags="rotating_light",
+                        priority=4,
+                    )
+                elif days_left <= expiry_days:
+                    self._notify_alert(
+                        key=f"prov-expiring-{pname}-{today}",
+                        cooldown_sec=86400.0,
+                        title=f"PROXY HUB // 订阅「{pname}」即将到期",
+                        message=f"订阅源 {pname} 剩余 {max(1, int(days_left))} 天（到期日 {datetime.datetime.fromtimestamp(exp).strftime('%Y-%m-%d')}）。",
+                        tags="hourglass",
+                        priority=3,
+                    )
+            total = int(sub.get("Total") or 0)
+            used = int(sub.get("Upload") or 0) + int(sub.get("Download") or 0)
+            if total > 0:
+                pct = used * 100.0 / total
+                if pct >= 95.0:
+                    self._notify_alert(
+                        key=f"prov-traffic95-{pname}-{today}",
+                        cooldown_sec=86400.0,
+                        title=f"PROXY HUB // 订阅「{pname}」流量告警 ({pct:.1f}%)",
+                        message=f"订阅源 {pname} 已用流量达 {pct:.1f}%（{used / (1024**3):.2f} / {total / (1024**3):.2f} GB），即将耗尽。",
+                        tags="rotating_light",
+                        priority=4,
+                    )
+                elif pct >= traffic_pct:
+                    self._notify_alert(
+                        key=f"prov-traffic-{pname}-{today}",
+                        cooldown_sec=86400.0,
+                        title=f"PROXY HUB // 订阅「{pname}」流量提醒 ({pct:.1f}%)",
+                        message=f"订阅源 {pname} 已用流量达 {pct:.1f}%（阈值 {traffic_pct}%）。",
+                        tags="chart_with_upwards_trend",
+                        priority=3,
+                    )
+
+    def _patrol_loop(self) -> None:
+        """Periodic lightweight loop: sample mihomo /memory (15s) & patrol subscriptions (15m)."""
+        last_patrol = time.time() - 840.0  # first patrol ~60s after boot
+        while not self._stop_event.wait(15.0):
+            self._sample_memory_once()
+            now = time.time()
+            if now - last_patrol >= 900.0:
+                last_patrol = now
+                self._patrol_providers_once()
+
     def get_traffic_snapshot(self) -> dict[str, int]:
         with self._traffic_lock:
             return dict(self._traffic)
+
+    def get_memory_snapshot(self) -> dict[str, int]:
+        with self._traffic_lock:
+            return dict(self._memory)
 
     def process_status(self) -> dict[str, Any]:
         with self._proc_lock:

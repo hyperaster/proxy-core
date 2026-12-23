@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
-import type { NodeItem, ProviderItem } from '../../api/types';
+import type { NodeItem, ProviderItem, ReloadResult } from '../../api/types';
 import { Button, Field, HeroBanner, KpiCard, Modal, OptionGroup, Panel, Switch, useDialog, useToast } from '../../components/endfield';
 
 interface ProvidersPageProps {
@@ -10,6 +10,15 @@ interface ProvidersPageProps {
   onRefresh: () => Promise<void>;
   onCreateGroupFromNodes: (nodeNames: string[]) => void;
 }
+
+const REGION_PRESETS: Array<{ id: string; label: string; re: RegExp }> = [
+  { id: 'HK', label: '香港', re: /香港|港|\bHK\b|Hong\s*Kong|🇭🇰/i },
+  { id: 'TW', label: '台湾', re: /台湾|台灣|台|\bTW\b|Taiwan|🇹🇼/i },
+  { id: 'JP', label: '日本', re: /日本|日|\bJP\b|Japan|Tokyo|Osaka|🇯🇵/i },
+  { id: 'SG', label: '新加坡', re: /新加坡|狮城|坡|\bSG\b|Singapore|🇸🇬/i },
+  { id: 'US', label: '美国', re: /美国|美國|美|\bUS\b|United\s*States|America|🇺🇸/i },
+  { id: 'EU', label: '欧洲', re: /欧洲|英国|德国|法国|荷兰|瑞士|\bUK\b|\bGB\b|\bDE\b|\bFR\b|\bNL\b|Europe|🇬🇧|🇩🇪|🇫🇷|🇳🇱/i },
+];
 
 function fmtBytes(n?: number): string {
   if (!n || n <= 0) return '0 B';
@@ -21,6 +30,24 @@ function fmtBytes(n?: number): string {
     idx += 1;
   }
   return `${val.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+}
+
+function fmtExpire(expireSec?: number): { label: string; tone: 'ok' | 'warn' | 'danger' } | null {
+  if (!expireSec || expireSec <= 0) return null;
+  const d = new Date(expireSec * 1000);
+  const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const days = Math.ceil((expireSec * 1000 - Date.now()) / 86400000);
+  if (days <= 0) return { label: `已过期 (${dateStr})`, tone: 'danger' };
+  if (days <= 7) return { label: `剩余 ${days} 天 (${dateStr})`, tone: 'warn' };
+  return { label: `剩余 ${days} 天 (${dateStr})`, tone: 'ok' };
+}
+
+function reloadNotice(reload: ReloadResult | undefined, fallback: string): string {
+  if (!reload || reload.reloaded) return fallback;
+  if (reload.reason === 'auto_reload_disabled') return `${fallback}（自动热重载已关闭，请手动重载）`;
+  if (reload.reason === 'mihomo_offline') return `${fallback}（内核离线，待内核恢复后生效）`;
+  if (reload.error) return `${fallback}，但热重载失败：${reload.error}`;
+  return fallback;
 }
 
 export function ProvidersPage({
@@ -35,12 +62,13 @@ export function ProvidersPage({
 
   const [search, setSearch] = useState('');
   const [providerFilter, setProviderFilter] = useState('ALL');
+  const [regionFilter, setRegionFilter] = useState('ALL');
   const [picked, setPicked] = useState<string[]>([]);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
+  const [batchOp, setBatchOp] = useState<string | null>(null);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [localNodeDelays, setLocalNodeDelays] = useState<Record<string, number>>({});
 
-  // Prune picked selections against live nodes whenever nodes updates
   useEffect(() => {
     const liveSet = new Set(nodes.map(n => n.name));
     setPicked(prev => {
@@ -62,7 +90,6 @@ export function ProvidersPage({
     });
   }, [nodes]);
 
-  // Provider editor modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderItem | null>(null);
   const [pName, setPName] = useState('');
@@ -113,11 +140,11 @@ export function ProvidersPage({
         },
       };
       if (editing) {
-        await proxyApi.updateProvider(editing.name, payload);
-        toast(`订阅「${payload.name}」已更新`);
+        const res = await proxyApi.updateProvider(editing.name, payload);
+        toast(reloadNotice(res.reload, `订阅「${payload.name}」已更新`));
       } else {
-        await proxyApi.createProvider(payload);
-        toast(`订阅「${payload.name}」已添加`);
+        const res = await proxyApi.createProvider(payload);
+        toast(reloadNotice(res.reload, `订阅「${payload.name}」已添加`));
       }
       setModalOpen(false);
       await onRefresh();
@@ -137,8 +164,8 @@ export function ProvidersPage({
     });
     if (!ok) return;
     try {
-      await proxyApi.deleteProvider(p.name);
-      toast(`已删除订阅「${p.name}」`);
+      const res = await proxyApi.deleteProvider(p.name);
+      toast(reloadNotice(res.reload, `已删除订阅「${p.name}」`));
       await onRefresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
@@ -172,6 +199,63 @@ export function ProvidersPage({
     }
   };
 
+  const handleBatchRefreshAll = async () => {
+    if (providers.length === 0 || batchOp) return;
+    let okCnt = 0;
+    let failCnt = 0;
+    try {
+      for (let i = 0; i < providers.length; i += 1) {
+        const p = providers[i];
+        setBatchOp(`更新 ${i + 1}/${providers.length}`);
+        setBusyProvider(p.name);
+        try {
+          await proxyApi.refreshProvider(p.name);
+          okCnt += 1;
+        } catch {
+          failCnt += 1;
+        }
+      }
+      await onRefresh();
+      toast(
+        failCnt > 0
+          ? `全部订阅更新完成：成功 ${okCnt}，失败 ${failCnt}`
+          : `全部 ${okCnt} 个订阅源已更新`,
+      );
+    } finally {
+      setBusyProvider(null);
+      setBatchOp(null);
+    }
+  };
+
+  const handleBatchHealthcheckAll = async () => {
+    if (providers.length === 0 || batchOp) return;
+    let okCnt = 0;
+    let failCnt = 0;
+    try {
+      for (let i = 0; i < providers.length; i += 1) {
+        const p = providers[i];
+        setBatchOp(`测速 ${i + 1}/${providers.length}`);
+        setBusyProvider(p.name);
+        try {
+          await proxyApi.healthcheckProvider(p.name);
+          okCnt += 1;
+        } catch {
+          failCnt += 1;
+        }
+      }
+      setLocalNodeDelays({});
+      await onRefresh();
+      toast(
+        failCnt > 0
+          ? `全部订阅测速完成：成功 ${okCnt}，失败 ${failCnt}`
+          : `全部 ${okCnt} 个订阅源测速完成`,
+      );
+    } finally {
+      setBusyProvider(null);
+      setBatchOp(null);
+    }
+  };
+
   const handleTestSingleNode = async (name: string) => {
     setTestingNode(name);
     try {
@@ -189,15 +273,22 @@ export function ProvidersPage({
 
   const filteredNodes = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const regionPreset = regionFilter !== 'ALL' ? REGION_PRESETS.find(r => r.id === regionFilter) : null;
     return nodes.filter(n => {
       if (providerFilter !== 'ALL' && n.provider !== providerFilter) return false;
+      if (regionPreset && !regionPreset.re.test(n.name)) return false;
       if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [nodes, search, providerFilter]);
+  }, [nodes, search, providerFilter, regionFilter]);
 
   const togglePick = (name: string) => {
     setPicked(prev => (prev.includes(name) ? prev.filter(x => x !== name) : [...prev, name]));
+  };
+
+  const handlePickAllFiltered = () => {
+    const names = filteredNodes.map(n => n.name);
+    setPicked(prev => Array.from(new Set([...prev, ...names])));
   };
 
   return (
@@ -205,12 +296,30 @@ export function ProvidersPage({
       <HeroBanner
         kicker="SECTOR 02 // SUBSCRIPTION & NODE POOL"
         title="PROVIDERS // 订阅与节点池"
-        desc="管理远程代理订阅源并浏览全部可用节点；可直接勾选任意节点一键创建专属策略组与代理端口。"
+        desc="管理远程代理订阅源并观测流量配额与到期时间；支持按地区筛选并一键全选节点建组。"
         actions={
           <>
             <Button variant="accent" onClick={openCreate}>
               + 添加订阅源
             </Button>
+            {providers.length > 0 && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => void handleBatchRefreshAll()}
+                  disabled={Boolean(batchOp) || !mihomoOnline}
+                >
+                  {batchOp?.startsWith('更新') ? batchOp : '↻ 全部更新'}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => void handleBatchHealthcheckAll()}
+                  disabled={Boolean(batchOp) || !mihomoOnline}
+                >
+                  {batchOp?.startsWith('测速') ? batchOp : '▶ 全部测速'}
+                </Button>
+              </>
+            )}
             {picked.length > 0 && (
               <Button
                 variant="accent"
@@ -241,7 +350,7 @@ export function ProvidersPage({
         <KpiCard
           label="FILTERED // 当前筛选"
           value={String(filteredNodes.length).padStart(2, '0')}
-          sub="满足搜索条件的节点。"
+          sub="满足搜索与地区条件的节点。"
         />
         <KpiCard
           label="PICKED // 待建组勾选"
@@ -274,6 +383,8 @@ export function ProvidersPage({
                 const info = p.subscription_info || {};
                 const used = (info.Upload || 0) + (info.Download || 0);
                 const total = info.Total || 0;
+                const pct = total > 0 ? Math.min(100, (used * 100) / total) : 0;
+                const expInfo = fmtExpire(info.Expire);
                 return (
                   <article
                     key={p.name}
@@ -283,7 +394,22 @@ export function ProvidersPage({
                       <div className="relative z-[1] min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[15px] font-extrabold text-[var(--text)]">{p.name}</span>
-                          <span className="ef-tag ok">{p.node_count} NODES</span>
+                          <span className={`ef-tag ${p.node_count > 0 ? 'ok' : 'danger'}`}>
+                            {p.node_count} NODES
+                          </span>
+                          {expInfo && (
+                            <span
+                              className={`ef-tag ${
+                                expInfo.tone === 'danger'
+                                  ? 'danger'
+                                  : expInfo.tone === 'warn'
+                                    ? 'warn'
+                                    : ''
+                              }`}
+                            >
+                              {expInfo.label}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] truncate">
                           SUB-{String(idx + 1).padStart(2, '0')} // 周期 {p.interval}S
@@ -294,14 +420,14 @@ export function ProvidersPage({
                         <Button
                           size="sm"
                           onClick={() => void handleRefreshProvider(p.name)}
-                          disabled={busyProvider === p.name || !mihomoOnline}
+                          disabled={busyProvider === p.name || Boolean(batchOp) || !mihomoOnline}
                         >
                           {busyProvider === p.name ? '处理中...' : '↻ 更新订阅'}
                         </Button>
                         <Button
                           size="sm"
                           onClick={() => void handleHealthcheck(p.name)}
-                          disabled={busyProvider === p.name || !mihomoOnline}
+                          disabled={busyProvider === p.name || Boolean(batchOp) || !mihomoOnline}
                         >
                           ▶ 全量测速
                         </Button>
@@ -314,8 +440,33 @@ export function ProvidersPage({
                       </div>
                     </div>
                     {total > 0 && (
-                      <div className="px-4 py-2 ef-mono text-[11px] text-[var(--text-2)] bg-[var(--surface)]">
-                        已用流量：{fmtBytes(used)} / {fmtBytes(total)}
+                      <div className="px-4 py-2.5 bg-[var(--surface)] flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between ef-mono text-[11px]">
+                          <span className="text-[var(--text-2)]">
+                            已用流量：{fmtBytes(used)} / {fmtBytes(total)}
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              pct >= 95
+                                ? 'text-[var(--danger)]'
+                                : pct >= 85
+                                  ? 'text-[var(--warn)]'
+                                  : 'text-[var(--ok)]'
+                            }`}
+                          >
+                            {pct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-[var(--surface-2)] overflow-hidden border border-[var(--border)]">
+                          <div
+                            className="h-full transition-[width] duration-300"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor:
+                                pct >= 95 ? 'var(--danger)' : pct >= 85 ? 'var(--warn)' : 'var(--ok)',
+                            }}
+                          />
+                        </div>
                       </div>
                     )}
                   </article>
@@ -364,6 +515,11 @@ export function ProvidersPage({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                {filteredNodes.length > 0 && (
+                  <Button size="sm" onClick={handlePickAllFiltered}>
+                    全选当前结果 ({filteredNodes.length})
+                  </Button>
+                )}
                 {picked.length > 0 && (
                   <>
                     <Button size="sm" onClick={() => setPicked([])}>
@@ -382,6 +538,17 @@ export function ProvidersPage({
                   </>
                 )}
               </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <OptionGroup
+                value={regionFilter}
+                onChange={setRegionFilter}
+                options={[
+                  { value: 'ALL', label: '全部地区' },
+                  ...REGION_PRESETS.map(r => ({ value: r.id, label: r.label })),
+                ]}
+              />
             </div>
 
             {filteredNodes.length === 0 ? (

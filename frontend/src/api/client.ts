@@ -1,6 +1,7 @@
 import type {
   AuthMeResponse,
   CoreSettings,
+  CustomRuleItem,
   ListenerItem,
   LogLine,
   OverviewResponse,
@@ -143,13 +144,46 @@ export const proxyApi = {
   closeConnection: (id: string) => req<{ ok: boolean }>(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   logs: (limit = 200) => req<{ logs: LogLine[] }>(`/api/logs?limit=${limit}`),
   clearLogs: () => req<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
+  setLogLevel: (log_level: string) =>
+    req<{ ok: boolean; log_level: string; patched_live: boolean }>('/api/runtime/log-level', {
+      method: 'POST',
+      body: JSON.stringify({ log_level }),
+    }),
+
+  listRules: () => req<{ rules: CustomRuleItem[]; targets: string[] }>('/api/rules'),
+  addRule: (rule: Partial<CustomRuleItem> & { prepend?: boolean }) =>
+    req<{ rules: CustomRuleItem[]; reload: ReloadResult }>('/api/rules', {
+      method: 'POST',
+      body: JSON.stringify(rule),
+    }),
+  saveRules: (rules: CustomRuleItem[]) =>
+    req<{ rules: CustomRuleItem[]; reload: ReloadResult }>('/api/rules', {
+      method: 'PUT',
+      body: JSON.stringify({ rules }),
+    }),
+  deleteRule: (index: number) =>
+    req<{ rules: CustomRuleItem[]; reload: ReloadResult }>(`/api/rules/${index}`, {
+      method: 'DELETE',
+    }),
 
   getSettings: () =>
-    req<{ core: CoreSettings; ui: UiSettings; process: ProcessStatus; group_names?: string[] }>('/api/settings'),
+    req<{
+      core: CoreSettings;
+      ui: UiSettings;
+      process: ProcessStatus;
+      mihomo_online?: boolean;
+      mihomo_version?: string | null;
+      group_names?: string[];
+    }>('/api/settings'),
   saveSettings: (payload: { core?: Partial<CoreSettings>; ui?: Partial<UiSettings> }) =>
     req<{ core: CoreSettings; ui: UiSettings; reload: ReloadResult }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  testNtfy: (draft?: Partial<UiSettings>) =>
+    req<{ ok: boolean; message?: string }>('/api/settings/test-ntfy', {
+      method: 'POST',
+      body: JSON.stringify(draft || {}),
     }),
   getRawConfig: () => req<{ raw: string }>('/api/config/raw'),
   saveRawConfig: (raw: string) =>

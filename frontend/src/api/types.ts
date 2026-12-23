@@ -38,6 +38,30 @@ export interface UiSettings {
   test_interval: number;
   test_timeout_ms: number;
   auto_reload: boolean;
+  ntfy_enabled: boolean;
+  ntfy_host: string;
+  ntfy_base: string;
+  ntfy_token: string;
+  ntfy_topic: string;
+  expiry_alert_days: number;
+  traffic_alert_pct: number;
+}
+
+export type CustomRuleType =
+  | 'DOMAIN'
+  | 'DOMAIN-SUFFIX'
+  | 'DOMAIN-KEYWORD'
+  | 'IP-CIDR'
+  | 'SRC-IP-CIDR';
+
+export interface CustomRuleItem {
+  index?: number;
+  type: CustomRuleType | string;
+  value: string;
+  target: string;
+  no_resolve: boolean;
+  raw: string;
+  editable: boolean;
 }
 
 export interface ListenerAuthUser {
@@ -124,6 +148,7 @@ export interface OverviewResponse {
   providers: ProviderItem[];
   nodes: NodeItem[];
   builtin_proxies: string[];
+  custom_rules?: CustomRuleItem[];
 }
 
 export interface ConnectionMetadata {
@@ -148,12 +173,37 @@ export interface ConnectionItem {
   rulePayload: string;
 }
 
+export interface TrafficMemory {
+  inuse: number;
+  oslimit: number;
+}
+
+export interface TrafficHistoryPoint {
+  t: number;
+  up: number;
+  down: number;
+}
+
+export interface TrafficDailyStats {
+  today: string;
+  today_up: number;
+  today_down: number;
+  month: string;
+  month_up: number;
+  month_down: number;
+  recent_days: Array<{ day: string; up: number; down: number }>;
+}
+
 export interface TrafficResponse {
   up: number;
   down: number;
   upload_total: number;
   download_total: number;
   connections: ConnectionItem[];
+  memory?: TrafficMemory;
+  stats?: TrafficDailyStats | null;
+  history?: TrafficHistoryPoint[];
+  log_level?: string;
 }
 
 export interface LogLine {

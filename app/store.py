@@ -15,6 +15,13 @@ DEFAULT_SETTINGS = {
     "test_interval": 300,
     "test_timeout_ms": 5000,
     "auto_reload": True,
+    "ntfy_enabled": False,
+    "ntfy_host": "",
+    "ntfy_base": "",
+    "ntfy_token": "",
+    "ntfy_topic": "",
+    "expiry_alert_days": 7,
+    "traffic_alert_pct": 85,
 }
 
 
@@ -77,6 +84,19 @@ class DataStore:
             except Exception:
                 out["test_timeout_ms"] = 5000
             out["auto_reload"] = bool(out.get("auto_reload", True))
+            out["ntfy_enabled"] = bool(out.get("ntfy_enabled", False))
+            out["ntfy_host"] = str(out.get("ntfy_host", "") or "").strip()
+            out["ntfy_base"] = str(out.get("ntfy_base", "") or "").strip()
+            out["ntfy_token"] = str(out.get("ntfy_token", "") or "").strip()
+            out["ntfy_topic"] = str(out.get("ntfy_topic", "") or "").strip()
+            try:
+                out["expiry_alert_days"] = max(1, min(90, int(out.get("expiry_alert_days", 7))))
+            except Exception:
+                out["expiry_alert_days"] = 7
+            try:
+                out["traffic_alert_pct"] = max(50, min(99, int(out.get("traffic_alert_pct", 85))))
+            except Exception:
+                out["traffic_alert_pct"] = 85
             return out
 
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:

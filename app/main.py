@@ -16,6 +16,7 @@ from app.mihomo_config import MihomoConfigManager
 from app.mihomo_supervisor import MihomoSupervisor
 from app.server import APP_VERSION, create_server
 from app.store import DataStore
+from app.traffic_store import TrafficStore
 
 
 def main() -> int:
@@ -28,11 +29,18 @@ def main() -> int:
     web_dir = os.environ.get("PX_WEB_DIR", os.path.join(ROOT, "web"))
 
     store = DataStore(data_dir)
+    traffic_store = TrafficStore(data_dir)
     cfg_mgr = MihomoConfigManager(mihomo_dir)
-    supervisor = MihomoSupervisor(cfg_mgr, binary=mihomo_bin, manage_process=manage_mihomo)
+    supervisor = MihomoSupervisor(
+        cfg_mgr,
+        binary=mihomo_bin,
+        manage_process=manage_mihomo,
+        store=store,
+        traffic_store=traffic_store,
+    )
     supervisor.start()
 
-    httpd = create_server(host, port, web_dir, store, cfg_mgr, supervisor)
+    httpd = create_server(host, port, web_dir, store, cfg_mgr, supervisor, traffic_store=traffic_store)
 
     shutting_down = threading.Event()
 

@@ -16,6 +16,7 @@ ALLOWED_GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
 ALLOWED_LISTENER_TYPES = ("socks", "http", "mixed")
 ALLOWED_MODES = ("rule", "global", "direct")
 ALLOWED_LOG_LEVELS = ("debug", "info", "warning", "error", "silent")
+ALLOWED_RULE_TYPES = ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "SRC-IP-CIDR")
 BUILTIN_PROXIES = ("DIRECT", "REJECT")
 KNOWN_BUILTIN_PROXIES = frozenset({"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"})
 EXACT_FILTER_RE = re.compile(r"^\^\(\?:(.+)\)\$$")
@@ -219,9 +220,24 @@ class MihomoConfigManager:
         self.providers_dir = os.path.join(self.mihomo_dir, "providers")
         self.config_path = os.path.join(self.mihomo_dir, "config.yaml")
         self._lock = threading.RLock()
+        self._cache_sig: Optional[tuple[int, int]] = None
+        self._cache_raw: Optional[str] = None
+        self._cache_dict: Optional[dict[str, Any]] = None
         os.makedirs(self.mihomo_dir, exist_ok=True)
         os.makedirs(self.providers_dir, exist_ok=True)
         self.ensure_config()
+
+    def _invalidate_cache_locked(self) -> None:
+        self._cache_sig = None
+        self._cache_raw = None
+        self._cache_dict = None
+
+    def _file_sig(self) -> Optional[tuple[int, int]]:
+        try:
+            st = os.stat(self.config_path)
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
 
     def ensure_config(self) -> None:
         with self._lock:
@@ -231,15 +247,27 @@ class MihomoConfigManager:
     def read_raw(self) -> str:
         with self._lock:
             self.ensure_config()
+            sig = self._file_sig()
+            if sig is not None and sig == self._cache_sig and self._cache_raw is not None:
+                return self._cache_raw
             with open(self.config_path, encoding="utf-8") as f:
-                return f.read()
+                raw = f.read()
+            self._cache_sig = sig
+            self._cache_raw = raw
+            self._cache_dict = None
+            return raw
 
     def load(self) -> dict[str, Any]:
         with self._lock:
+            self.ensure_config()
+            sig = self._file_sig()
+            if sig is not None and sig == self._cache_sig and self._cache_dict is not None:
+                return copy.deepcopy(self._cache_dict)
             raw = self.read_raw()
             data = yaml.safe_load(raw)
             if not isinstance(data, dict):
                 raise ValueError("config.yaml 根节点必须是 YAML 映射对象")
+            self._cache_dict = copy.deepcopy(data)
             return data
 
     def _write_raw_locked(self, content: str) -> None:
@@ -249,6 +277,7 @@ class MihomoConfigManager:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.config_path)
+        self._invalidate_cache_locked()
 
     def revert_raw(self, raw_yaml: str) -> None:
         """Restore an in-memory pre-mutation YAML snapshot back to config.yaml."""
@@ -1242,3 +1271,115 @@ class MihomoConfigManager:
                 if not cfg["sub-rules"]:
                     cfg.pop("sub-rules", None)
             self.save_dict(cfg)
+
+    # ==================== Structured Custom Routing Rules ====================
+
+    @staticmethod
+    def _parse_custom_rule_str(raw: str) -> dict[str, Any]:
+        parts = [p.strip() for p in raw.split(",")]
+        rtype = parts[0].upper() if parts else ""
+        if rtype in ALLOWED_RULE_TYPES and len(parts) >= 3:
+            no_res = any(p.lower() == "no-resolve" for p in parts[3:])
+            return {
+                "type": rtype,
+                "value": parts[1],
+                "target": parts[2],
+                "no_resolve": no_res,
+                "raw": raw,
+                "editable": True,
+            }
+        return {
+            "type": rtype or "RAW",
+            "value": parts[1] if len(parts) > 1 else raw,
+            "target": parts[2] if len(parts) > 2 else "",
+            "no_resolve": False,
+            "raw": raw,
+            "editable": False,
+        }
+
+    def list_custom_rules(self) -> list[dict[str, Any]]:
+        cfg = self.load()
+        existing = [r for r in (cfg.get("rules") or []) if isinstance(r, str)]
+        out: list[dict[str, Any]] = []
+        for r in existing:
+            if _is_lan_direct_rule(r) or _is_cn_direct_rule(r) or _is_match_rule(r):
+                continue
+            item = self._parse_custom_rule_str(r)
+            item["index"] = len(out)
+            out.append(item)
+        return out
+
+    def _build_rule_string(self, item: dict[str, Any], valid_targets: set[str]) -> str:
+        if item.get("editable") is False and item.get("raw"):
+            raw = str(item["raw"]).strip()
+            if not raw or "\n" in raw or "\r" in raw:
+                raise ValueError("自定义规则格式无效")
+            return raw
+        rtype = str(item.get("type") or "").strip().upper()
+        if rtype not in ALLOWED_RULE_TYPES:
+            raise ValueError(f"不支持的规则类型：{rtype}（支持 {', '.join(ALLOWED_RULE_TYPES)}）")
+        value = str(item.get("value") or "").strip()
+        if not value or "," in value or "\n" in value or "\r" in value:
+            raise ValueError("规则匹配值不能为空，且不可包含逗号或换行符")
+        target = str(item.get("target") or "").strip()
+        if target not in valid_targets:
+            raise ValueError(f"规则目标策略「{target}」不存在")
+        no_resolve = bool(item.get("no_resolve", False))
+        if rtype in ("IP-CIDR", "SRC-IP-CIDR") and no_resolve:
+            return f"{rtype},{value},{target},no-resolve"
+        return f"{rtype},{value},{target}"
+
+    def _valid_rule_targets(self, cfg: dict[str, Any]) -> set[str]:
+        targets = set(BUILTIN_PROXIES)
+        for g in cfg.get("proxy-groups") or []:
+            if isinstance(g, dict) and g.get("name"):
+                targets.add(str(g["name"]))
+        return targets
+
+    def save_custom_rules(self, rules_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        with self._lock:
+            cfg = self.load()
+            valid_targets = self._valid_rule_targets(cfg)
+            compiled: list[str] = []
+            for item in rules_in:
+                if not isinstance(item, dict):
+                    continue
+                compiled.append(self._build_rule_string(item, valid_targets))
+
+            existing = [r for r in (cfg.get("rules") or []) if isinstance(r, str)]
+            lan_rules = [r for r in existing if _is_lan_direct_rule(r)][:1] or ["GEOIP,LAN,DIRECT,no-resolve"]
+            has_cn = any(_is_cn_direct_rule(r) for r in existing)
+            groups = cfg.get("proxy-groups") or []
+            first_group = next(
+                (str(g["name"]) for g in groups if isinstance(g, dict) and g.get("name")),
+                "DIRECT",
+            )
+            match_target = _extract_match_target(existing) or first_group
+
+            new_rules = list(lan_rules) + compiled
+            if has_cn:
+                new_rules.append("GEOIP,CN,DIRECT")
+            new_rules.append(f"MATCH,{match_target}")
+
+            cfg["rules"] = new_rules
+            self.save_dict(cfg)
+            return self.list_custom_rules()
+
+    def add_custom_rule(self, rule_in: dict[str, Any], prepend: bool = True) -> list[dict[str, Any]]:
+        with self._lock:
+            cfg = self.load()
+            valid_targets = self._valid_rule_targets(cfg)
+            raw_new = self._build_rule_string(rule_in, valid_targets)
+            cur = self.list_custom_rules()
+            kept = [r for r in cur if r["raw"].lower() != raw_new.lower()]
+            new_item = self._parse_custom_rule_str(raw_new)
+            merged = ([new_item] + kept) if prepend else (kept + [new_item])
+            return self.save_custom_rules(merged)
+
+    def delete_custom_rule(self, index: int) -> list[dict[str, Any]]:
+        with self._lock:
+            cur = self.list_custom_rules()
+            if index < 0 or index >= len(cur):
+                raise ValueError("指定的自定义规则不存在")
+            cur.pop(index)
+            return self.save_custom_rules(cur)

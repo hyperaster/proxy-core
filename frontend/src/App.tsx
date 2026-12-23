@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Component, useCallback, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
 import { proxyApi, setOnAuthRequired } from './api/client';
 import type { AuthMeResponse, OverviewResponse, ProxyGroupItem, UserInfo } from './api/types';
-import { AccountMenu, AppShell, DialogProvider, ToastProvider, useDialog, useToast, type NavItem } from './components/endfield';
+import { AccountMenu, AppShell, Button, DialogProvider, ToastProvider, useDialog, useToast, type NavItem } from './components/endfield';
 import { AuthGate } from './features/auth/AuthGate';
 import { GroupComposerModal } from './features/groups/GroupComposerModal';
 import { GroupsPage } from './features/groups/GroupsPage';
@@ -35,11 +35,52 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'settings', idx: '04', cn: '系统设置', mobileCn: '设置', en: 'SETTINGS', crumb: '04 // 系统设置 SETTINGS' },
 ];
 
-const SYS_META = [
-  { label: 'ENGINE', value: 'MIHOMO + PYTHON' },
-  { label: 'UI', value: 'REACT 19' },
-  { label: 'STREAM', value: 'NONE' },
-];
+class ProxyErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || '未知界面渲染异常' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[ProxyHub ErrorBoundary]', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed inset-0 bg-[var(--bg)] grid place-items-center p-6">
+          <div className="max-w-[460px] w-full bg-[var(--surface)] border border-[var(--border-strong)] p-6 flex flex-col gap-3">
+            <div className="ef-mono text-[11px] font-bold text-[var(--danger)]">
+              FATAL // TERMINAL RENDER FAULT
+            </div>
+            <div className="text-[16px] font-extrabold text-[var(--text)]">控制台界面发生意外异常</div>
+            <div className="ef-mono text-[12px] text-[var(--text-3)] break-all bg-[var(--surface-2)] p-3 border border-[var(--border)]">
+              {this.state.message}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <Button variant="accent" onClick={() => window.location.reload()}>
+                ↻ 刷新重载控制台
+              </Button>
+              <Button
+                onClick={() => {
+                  window.location.hash = '';
+                  this.setState({ hasError: false, message: '' });
+                }}
+              >
+                返回首页
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function ProxyHubWorkspace({
   user,
@@ -146,10 +187,19 @@ function ProxyHubWorkspace({
     setComposerOpen(true);
   };
 
+  const sysMeta = useMemo(
+    () => [
+      { label: 'ENGINE', value: 'MIHOMO + PYTHON' },
+      { label: 'UI', value: 'REACT 19' },
+      { label: 'STREAM', value: overview?.ui_settings?.ntfy_enabled ? 'NTFY' : 'NONE' },
+    ],
+    [overview?.ui_settings?.ntfy_enabled],
+  );
+
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.2.4"
+      brandVersion="V0.2.5"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -173,7 +223,7 @@ function ProxyHubWorkspace({
           }}
         />
       }
-      sysMeta={SYS_META}
+      sysMeta={sysMeta}
     >
       {activeTab === 'groups' && (
         <GroupsPage
@@ -199,7 +249,12 @@ function ProxyHubWorkspace({
       )}
 
       {activeTab === 'traffic' && (
-        <TrafficPage active={activeTab === 'traffic'} mihomoOnline={Boolean(overview?.mihomo_online)} />
+        <TrafficPage
+          active={activeTab === 'traffic'}
+          mihomoOnline={Boolean(overview?.mihomo_online)}
+          groupNames={(overview?.groups || []).map(g => g.name)}
+          onRuleAdded={loadOverview}
+        />
       )}
 
       {activeTab === 'settings' && (
@@ -296,10 +351,12 @@ function ProxyHubInner() {
 
 export default function App() {
   return (
-    <ToastProvider position="top-center">
-      <DialogProvider>
-        <ProxyHubInner />
-      </DialogProvider>
-    </ToastProvider>
+    <ProxyErrorBoundary>
+      <ToastProvider position="top-center">
+        <DialogProvider>
+          <ProxyHubInner />
+        </DialogProvider>
+      </ToastProvider>
+    </ProxyErrorBoundary>
   );
 }

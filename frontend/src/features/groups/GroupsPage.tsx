@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
-import type { ListenerItem, OverviewResponse, ProxyGroupItem } from '../../api/types';
-import { Button, HeroBanner, KpiCard, Panel, useDialog, useToast } from '../../components/endfield';
+import type { CustomRuleItem, CustomRuleType, ListenerItem, OverviewResponse, ProxyGroupItem, ReloadResult } from '../../api/types';
+import { Button, Dropdown, HeroBanner, KpiCard, OptionGroup, Panel, useDialog, useToast, type DropdownOption } from '../../components/endfield';
 
 interface GroupsPageProps {
   overview: OverviewResponse | null;
@@ -18,6 +18,14 @@ const STRATEGY_LABELS: Record<string, string> = {
   'load-balance': '负载均衡',
 };
 
+const RULE_TYPE_OPTIONS: DropdownOption[] = [
+  { value: 'DOMAIN-SUFFIX', label: 'DOMAIN-SUFFIX', sub: '域名后缀匹配' },
+  { value: 'DOMAIN', label: 'DOMAIN', sub: '完整域名精确匹配' },
+  { value: 'DOMAIN-KEYWORD', label: 'DOMAIN-KEYWORD', sub: '域名关键词匹配' },
+  { value: 'IP-CIDR', label: 'IP-CIDR', sub: '目标 IP 网段' },
+  { value: 'SRC-IP-CIDR', label: 'SRC-IP-CIDR', sub: '来源设备 IP 网段' },
+];
+
 const NON_TESTABLE_NODES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
 
 function buildProxyUri(li: ListenerItem, host: string): string {
@@ -25,6 +33,26 @@ function buildProxyUri(li: ListenerItem, host: string): string {
   const u = li.users?.[0];
   const auth = u?.username ? `${encodeURIComponent(u.username)}:${encodeURIComponent(u.password || '')}@` : '';
   return `${scheme}://${auth}${host}:${li.port}`;
+}
+
+function fmtUptime(sec: number): string {
+  if (!sec || sec <= 0) return '0s';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m`;
+  return `${sec}s`;
+}
+
+function reloadNotice(reload: ReloadResult | undefined, fallback: string): string {
+  if (!reload) return fallback;
+  if (reload.reloaded) return fallback;
+  if (reload.reason === 'auto_reload_disabled') return `${fallback}（自动热重载已关闭，请手动重载）`;
+  if (reload.reason === 'mihomo_offline') return `${fallback}（内核离线，待内核恢复后生效）`;
+  if (reload.error) return `${fallback}，但热重载失败：${reload.error}`;
+  return fallback;
 }
 
 export function GroupsPage({
@@ -39,14 +67,38 @@ export function GroupsPage({
 
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const [testingGroup, setTestingGroup] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [localDelays, setLocalDelays] = useState<Record<string, number>>({});
   const [reloading, setReloading] = useState(false);
+
+  // X3: node sorting, usable-only filter, per-group search
+  const [sortByDelay, setSortByDelay] = useState(false);
+  const [onlyUsable, setOnlyUsable] = useState(false);
+  const [groupSearches, setGroupSearches] = useState<Record<string, string>>({});
+
+  // X2: custom rules composer
+  const [ruleType, setRuleType] = useState<CustomRuleType>('DOMAIN-SUFFIX');
+  const [ruleValue, setRuleValue] = useState('');
+  const [ruleTarget, setRuleTarget] = useState('DIRECT');
+  const [ruleNoResolve, setRuleNoResolve] = useState(true);
+  const [savingRules, setSavingRules] = useState(false);
 
   const groups = overview?.groups || [];
   const listeners = overview?.listeners || [];
   const nodes = overview?.nodes || [];
+  const customRules = overview?.custom_rules || [];
+  const proc = overview?.process;
   const displayHost =
     overview?.ui_settings?.display_host || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1');
+
+  const ruleTargetOptions = useMemo<DropdownOption[]>(() => {
+    const opts: DropdownOption[] = [
+      { value: 'DIRECT', label: 'DIRECT', sub: '直连' },
+      { value: 'REJECT', label: 'REJECT', sub: '拦截拒绝' },
+      ...groups.map(g => ({ value: g.name, label: g.name, sub: `策略组 · ${STRATEGY_LABELS[g.type] || g.type}` })),
+    ];
+    return opts;
+  }, [groups]);
 
   const nodeDelayMap = useMemo(() => {
     const m = new Map<string, number | null>();
@@ -120,28 +172,59 @@ export function GroupsPage({
     }
   };
 
+  const runGroupDelayTest = async (g: ProxyGroupItem): Promise<Record<string, number>> => {
+    const res = await proxyApi.testGroupDelay(g.name);
+    const returned = res?.delays && typeof res.delays === 'object' ? res.delays : {};
+    const patch: Record<string, number> = {};
+    for (const n of g.runtime_nodes || []) {
+      if (NON_TESTABLE_NODES.has(n.name)) continue;
+      patch[n.name] = typeof returned[n.name] === 'number' ? returned[n.name] : 0;
+    }
+    for (const [k, v] of Object.entries(returned)) {
+      if (typeof v === 'number' && !NON_TESTABLE_NODES.has(k)) patch[k] = v;
+    }
+    setLocalDelays(prev => ({ ...prev, ...patch }));
+    return patch;
+  };
+
   const handleTestDelay = async (g: ProxyGroupItem) => {
     setTestingGroup(g.name);
     try {
-      const res = await proxyApi.testGroupDelay(g.name);
-      const returned = res?.delays && typeof res.delays === 'object' ? res.delays : {};
-      // Mark tested group nodes: returned nodes get their ms delay, missing ones timed out (0)
-      // Skip built-in targets (DIRECT/REJECT/etc.) which do not return delay values
-      const patch: Record<string, number> = {};
-      for (const n of g.runtime_nodes || []) {
-        if (NON_TESTABLE_NODES.has(n.name)) continue;
-        patch[n.name] = typeof returned[n.name] === 'number' ? returned[n.name] : 0;
-      }
-      for (const [k, v] of Object.entries(returned)) {
-        if (typeof v === 'number' && !NON_TESTABLE_NODES.has(k)) patch[k] = v;
-      }
-      setLocalDelays(prev => ({ ...prev, ...patch }));
+      await runGroupDelayTest(g);
       await onRefresh();
       toast(`策略组「${g.name}」延迟测试完成`);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
       setTestingGroup(null);
+    }
+  };
+
+  const handleTestAllGroups = async () => {
+    if (groups.length === 0 || batchProgress) return;
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < groups.length; i += 1) {
+        const g = groups[i];
+        setBatchProgress(`测速 ${i + 1}/${groups.length}`);
+        setTestingGroup(g.name);
+        try {
+          await runGroupDelayTest(g);
+          okCount += 1;
+        } catch {
+          failCount += 1;
+        }
+      }
+      await onRefresh();
+      toast(
+        failCount > 0
+          ? `全部策略组测速完成：成功 ${okCount}，失败 ${failCount}`
+          : `全部 ${okCount} 个策略组测速完成`,
+      );
+    } finally {
+      setTestingGroup(null);
+      setBatchProgress(null);
     }
   };
 
@@ -157,8 +240,8 @@ export function GroupsPage({
     });
     if (!ok) return;
     try {
-      await proxyApi.deleteGroup(g.name, true);
-      toast(`已删除策略组「${g.name}」`);
+      const res = await proxyApi.deleteGroup(g.name, true);
+      toast(reloadNotice(res.reload, `已删除策略组「${g.name}」`));
       await onRefresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
@@ -178,17 +261,84 @@ export function GroupsPage({
     }
   };
 
+  const handleAddRule = async () => {
+    const val = ruleValue.trim();
+    if (!val) {
+      toast('请输入域名、关键词或 IP 网段');
+      return;
+    }
+    setSavingRules(true);
+    try {
+      const res = await proxyApi.addRule({
+        type: ruleType,
+        value: val,
+        target: ruleTarget,
+        no_resolve: (ruleType === 'IP-CIDR' || ruleType === 'SRC-IP-CIDR') && ruleNoResolve,
+        prepend: true,
+      });
+      setRuleValue('');
+      toast(reloadNotice(res.reload, `已添加规则 ${ruleType},${val},${ruleTarget}`));
+      await onRefresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
+  const handleMoveRule = async (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= customRules.length) return;
+    const next = [...customRules];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    setSavingRules(true);
+    try {
+      const res = await proxyApi.saveRules(next);
+      toast(reloadNotice(res.reload, '规则优先级已更新'));
+      await onRefresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
+  const handleDeleteRule = async (idx: number, item: CustomRuleItem) => {
+    setSavingRules(true);
+    try {
+      const res = await proxyApi.deleteRule(idx);
+      toast(reloadNotice(res.reload, `已删除规则 ${item.raw}`));
+      await onRefresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
+  const restarts = proc?.restarts ?? 0;
+
   return (
-    <section className="ef-anim-page w-full">
+    <section className="ef-anim-page w-full flex flex-col gap-5">
       <HeroBanner
         kicker="SECTOR 01 // MULTI-PORT ROUTING MATRIX"
         title="GROUPS // 策略组与代理端口"
-        desc="从订阅节点中精确勾选或按规则编排策略组，并为每个群组绑定独立的 SOCKS5 与 HTTP 代理入口。"
+        desc="从订阅节点中精确勾选或按规则编排策略组，管理自定义分流规则，并为每个群组绑定独立的 SOCKS5 与 HTTP 代理入口。"
         actions={
           <>
             <Button variant="accent" onClick={onCreateGroup}>
               + 新建策略组
             </Button>
+            {groups.length > 0 && (
+              <Button
+                variant="outline"
+                onClick={() => void handleTestAllGroups()}
+                disabled={Boolean(batchProgress) || !overview?.mihomo_online}
+              >
+                {batchProgress || '▶ 全部测速'}
+              </Button>
+            )}
             <Button variant="outline" onClick={() => void handleReloadCore()} disabled={reloading}>
               {reloading ? '重载中...' : '↻ 热重载内核'}
             </Button>
@@ -199,11 +349,11 @@ export function GroupsPage({
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5 mb-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5">
         <KpiCard
           label="GROUPS // 策略组"
           value={String(groups.length).padStart(2, '0')}
-          sub="已编排调度群组。"
+          sub={`已编排 ${customRules.length} 条自定义分流规则。`}
         />
         <KpiCard
           label="LISTENERS // 代理端口"
@@ -219,13 +369,19 @@ export function GroupsPage({
         <KpiCard
           label="CORE // 内核状态"
           value={overview?.mihomo_online ? 'ONLINE' : 'OFFLINE'}
-          accentGreen={Boolean(overview?.mihomo_online)}
+          accentGreen={Boolean(overview?.mihomo_online) && restarts === 0}
           valueStyle={
-            overview?.mihomo_online
-              ? { fontSize: '20px' }
-              : { fontSize: '20px', color: 'var(--warn)' }
+            !overview?.mihomo_online
+              ? { fontSize: '20px', color: 'var(--danger)' }
+              : restarts > 0
+                ? { fontSize: '20px', color: 'var(--warn)' }
+                : { fontSize: '20px' }
           }
-          sub={overview?.mihomo_version ? `MIHOMO ${overview.mihomo_version.toUpperCase()}` : '等待内核就绪。'}
+          sub={
+            overview?.mihomo_online
+              ? `UP ${fmtUptime(proc?.uptime_sec ?? 0)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''} · ${(overview.mihomo_version || 'MIHOMO').toUpperCase()}`
+              : '等待内核就绪。'
+          }
         />
       </div>
 
@@ -235,6 +391,31 @@ export function GroupsPage({
         tag={`${groups.length} GROUPS`}
         tagTone={groups.length > 0 ? 'ok' : ''}
       >
+        {groups.length > 0 && (
+          <div className="flex items-center justify-between gap-2.5 flex-wrap mb-3.5 pb-3 border-b border-[var(--border)]">
+            <div className="flex items-center gap-2 flex-wrap">
+              <OptionGroup
+                value={sortByDelay ? 'delay' : 'default'}
+                onChange={v => setSortByDelay(v === 'delay')}
+                options={[
+                  { value: 'default', label: '默认顺序' },
+                  { value: 'delay', label: '延迟升序' },
+                ]}
+              />
+              <Button
+                size="sm"
+                variant={onlyUsable ? 'accent' : 'outline'}
+                onClick={() => setOnlyUsable(v => !v)}
+              >
+                {onlyUsable ? '✓ 仅看可用节点' : '仅看可用节点'}
+              </Button>
+            </div>
+            <span className="ef-mono text-[11px] text-[var(--text-3)]">
+              {onlyUsable ? '已隐藏超时与未测速节点（始终保留当前选中节点）' : '点击节点即可在手动策略组内实时切换'}
+            </span>
+          </div>
+        )}
+
         {loading && groups.length === 0 ? (
           <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">LOADING GROUPS...</div>
         ) : groups.length === 0 ? (
@@ -251,9 +432,33 @@ export function GroupsPage({
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             {groups.map((g, idx) => {
               const isExpanded = expandedGroup === g.name;
-              const nodeList = g.runtime_nodes || [];
-              const activeNode = nodeList.find(n => n.name === g.now);
+              const rawNodes = g.runtime_nodes || [];
+              const q = (groupSearches[g.name] || '').trim().toLowerCase();
+
+              const processedNodes = rawNodes
+                .filter(n => {
+                  if (q && !n.name.toLowerCase().includes(q)) return false;
+                  if (!onlyUsable) return true;
+                  if (n.name === g.now || NON_TESTABLE_NODES.has(n.name)) return true;
+                  const d = resolveDelay(n.name, n.delay);
+                  return d != null && d > 0;
+                })
+                .slice();
+
+              if (sortByDelay) {
+                processedNodes.sort((a, b) => {
+                  const da = resolveDelay(a.name, a.delay);
+                  const db = resolveDelay(b.name, b.delay);
+                  const va = da != null && da > 0 ? da : da === 0 ? 999999 : 888888;
+                  const vb = db != null && db > 0 ? db : db === 0 ? 999999 : 888888;
+                  return va - vb;
+                });
+              }
+
+              const activeNode = rawNodes.find(n => n.name === g.now);
               const activeDelay = g.now ? resolveDelay(g.now, activeNode?.delay ?? null) : null;
+              const visibleNodes = isExpanded || q ? processedNodes : processedNodes.slice(0, 6);
+
               return (
                 <article
                   key={g.name}
@@ -272,7 +477,7 @@ export function GroupsPage({
                         </span>
                         <span className="ef-tag">
                           {g.selection_mode === 'manual' ? '精确勾选' : '正则筛选'} ·{' '}
-                          {nodeList.length || g.selected_nodes.length} 节点
+                          {rawNodes.length || g.selected_nodes.length} 节点
                         </span>
                       </div>
                       <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] flex items-center gap-2 flex-wrap">
@@ -303,7 +508,7 @@ export function GroupsPage({
                       <Button
                         size="sm"
                         onClick={() => void handleTestDelay(g)}
-                        disabled={testingGroup === g.name || !overview?.mihomo_online}
+                        disabled={testingGroup === g.name || Boolean(batchProgress) || !overview?.mihomo_online}
                       >
                         {testingGroup === g.name ? '测速中...' : '▶ 测速'}
                       </Button>
@@ -364,25 +569,52 @@ export function GroupsPage({
 
                   {/* Runtime Nodes Switcher */}
                   <div className="px-4 py-3 flex-1">
-                    <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
                       <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
-                        NODES // 节点列表 ({nodeList.length})
+                        NODES // 节点列表 ({processedNodes.length}
+                        {processedNodes.length !== rawNodes.length ? ` / ${rawNodes.length}` : ''})
                       </span>
-                      {nodeList.length > 6 && (
-                        <button
-                          type="button"
-                          onClick={() => setExpandedGroup(isExpanded ? null : g.name)}
-                          className="ef-pressable ef-mono text-[11px] font-bold text-[var(--text-2)] bg-transparent border-0 cursor-pointer hover:text-[var(--text)]"
-                        >
-                          {isExpanded ? '收起节点 ▲' : `展开全部 ${nodeList.length} 个 ▼`}
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {rawNodes.length > 4 && (
+                          <div className="flex items-center bg-[var(--surface-2)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
+                            <input
+                              type="text"
+                              value={groupSearches[g.name] || ''}
+                              onChange={e =>
+                                setGroupSearches(prev => ({ ...prev, [g.name]: e.target.value }))
+                              }
+                              placeholder="组内搜索..."
+                              className="w-[110px] sm:w-[140px] px-2 py-0.5 text-[11.5px] bg-transparent border-0 outline-none text-[var(--text)]"
+                            />
+                            {groupSearches[g.name] && (
+                              <button
+                                type="button"
+                                onClick={() => setGroupSearches(prev => ({ ...prev, [g.name]: '' }))}
+                                className="px-1.5 text-[10.5px] text-[var(--text-3)] bg-transparent border-0 cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {!q && processedNodes.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedGroup(isExpanded ? null : g.name)}
+                            className="ef-pressable ef-mono text-[11px] font-bold text-[var(--text-2)] bg-transparent border-0 cursor-pointer hover:text-[var(--text)]"
+                          >
+                            {isExpanded ? '收起 ▲' : `展开全部 ${processedNodes.length} ▼`}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    {nodeList.length === 0 ? (
-                      <div className="text-[12px] text-[var(--text-3)]">暂无可用运行态节点。</div>
+                    {visibleNodes.length === 0 ? (
+                      <div className="text-[12px] text-[var(--text-3)]">
+                        {rawNodes.length === 0 ? '暂无可用运行态节点。' : '当前筛选条件下无匹配节点。'}
+                      </div>
                     ) : (
                       <div className="ef-anim-fade grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {(isExpanded ? nodeList : nodeList.slice(0, 6)).map(n => {
+                        {visibleNodes.map(n => {
                           const isActive = n.name === g.now;
                           const canSwitch = g.type === 'select' && overview?.mihomo_online;
                           const delayVal = resolveDelay(n.name, n.delay);
@@ -428,6 +660,119 @@ export function GroupsPage({
             })}
           </div>
         )}
+      </Panel>
+
+      {/* X2: Custom Routing Rules Panel */}
+      <Panel
+        idx="02"
+        title="CUSTOM RULES // 自定义分流规则"
+        tag={`${customRules.length} RULES`}
+        tagTone={customRules.length > 0 ? 'ok' : ''}
+      >
+        <div className="flex flex-col gap-3">
+          <div className="text-[12px] text-[var(--text-3)]">
+            自定义规则位于 <span className="ef-mono text-[var(--text-2)]">GEOIP,LAN</span> 之后、
+            <span className="ef-mono text-[var(--text-2)]">GEOIP,CN / MATCH</span> 之前，按自上而下顺序匹配。
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-[190px_1fr_190px_auto] gap-2 items-center p-3 border border-[var(--border)] bg-[var(--surface-2)]">
+            <Dropdown
+              options={RULE_TYPE_OPTIONS}
+              value={ruleType}
+              onChange={v => setRuleType(v as CustomRuleType)}
+            />
+            <input
+              type="text"
+              value={ruleValue}
+              onChange={e => setRuleValue(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') void handleAddRule();
+              }}
+              placeholder={
+                ruleType.includes('IP-CIDR') ? '例如 10.0.0.0/8 或 1.1.1.1/32' : '例如 openai.com 或 github'
+              }
+              className="w-full px-3 py-2 bg-[var(--surface)] border border-[var(--border)] focus:border-[var(--accent-ui)] text-[13px] ef-mono text-[var(--text)] outline-none"
+            />
+            <Dropdown options={ruleTargetOptions} value={ruleTarget} onChange={setRuleTarget} />
+            <div className="flex items-center gap-2 justify-end">
+              {(ruleType === 'IP-CIDR' || ruleType === 'SRC-IP-CIDR') && (
+                <label className="flex items-center gap-1.5 text-[11.5px] ef-mono text-[var(--text-2)] cursor-pointer select-none whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={ruleNoResolve}
+                    onChange={e => setRuleNoResolve(e.target.checked)}
+                  />
+                  no-resolve
+                </label>
+              )}
+              <Button variant="accent" onClick={() => void handleAddRule()} disabled={savingRules}>
+                + 添加规则
+              </Button>
+            </div>
+          </div>
+
+          {customRules.length === 0 ? (
+            <div className="py-6 text-center text-[12.5px] text-[var(--text-3)]">
+              暂无自定义分流规则。可直接在此添加，或在「连接流量」页面一键将活跃连接加入规则。
+            </div>
+          ) : (
+            <div className="border border-[var(--border)] divide-y divide-[var(--border)]">
+              {customRules.map((r, idx) => (
+                <div
+                  key={`${r.raw}-${idx}`}
+                  className="px-3 py-2 bg-[var(--surface)] flex items-center justify-between gap-2 flex-wrap hover:bg-[var(--surface-2)]/60"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)] w-6">
+                      #{idx + 1}
+                    </span>
+                    <span className="ef-tag accent">{r.type}</span>
+                    <span className="ef-mono text-[12.5px] font-bold text-[var(--text)] break-all">
+                      {r.editable ? r.value : r.raw}
+                    </span>
+                    {r.editable && (
+                      <>
+                        <span className="ef-mono text-[11px] text-[var(--text-3)]">→</span>
+                        <span
+                          className={`ef-tag ${
+                            r.target === 'DIRECT' ? 'ok' : r.target === 'REJECT' ? 'danger' : ''
+                          }`}
+                        >
+                          {r.target}
+                        </span>
+                        {r.no_resolve && <span className="ef-tag">no-resolve</span>}
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      size="sm"
+                      disabled={savingRules || idx === 0}
+                      onClick={() => void handleMoveRule(idx, -1)}
+                    >
+                      ↑
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={savingRules || idx === customRules.length - 1}
+                      onClick={() => void handleMoveRule(idx, 1)}
+                    >
+                      ↓
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={savingRules}
+                      onClick={() => void handleDeleteRule(idx, r)}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Panel>
     </section>
   );

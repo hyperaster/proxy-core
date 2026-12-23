@@ -5,16 +5,19 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from app import ntfy
 from app.auth import AuthService, hash_password, verify_password
-from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
+from app.mihomo_config import ALLOWED_LOG_LEVELS, BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.2.4"
+APP_VERSION = "0.2.5"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -61,10 +64,13 @@ def _merge_runtime_groups(
     return out
 
 
-def _build_provider_nodes_lookup(supervisor: MihomoSupervisor) -> dict[str, dict[str, Any]]:
+def _build_provider_nodes_lookup(
+    supervisor: MihomoSupervisor,
+    raw_providers: Optional[dict[str, Any]] = None,
+) -> dict[str, dict[str, Any]]:
     lookup: dict[str, dict[str, Any]] = {}
     try:
-        raw = supervisor.get_providers()
+        raw = raw_providers if raw_providers is not None else supervisor.get_providers()
         provs = raw.get("providers") if isinstance(raw, dict) else {}
         if isinstance(provs, dict):
             for info in provs.values():
@@ -81,12 +87,13 @@ def _build_provider_nodes_lookup(supervisor: MihomoSupervisor) -> dict[str, dict
 def _collect_all_nodes(
     cfg_mgr: MihomoConfigManager,
     supervisor: MihomoSupervisor,
+    raw_providers: Optional[dict[str, Any]] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return (providers_enriched, flat_nodes_list)."""
     cfg_providers = cfg_mgr.list_providers()
     rt_providers: dict[str, Any] = {}
     try:
-        raw = supervisor.get_providers()
+        raw = raw_providers if raw_providers is not None else supervisor.get_providers()
         if isinstance(raw, dict) and isinstance(raw.get("providers"), dict):
             rt_providers = raw["providers"]
     except MihomoError:
@@ -174,12 +181,16 @@ def create_server(
     store: DataStore,
     cfg_mgr: MihomoConfigManager,
     supervisor: MihomoSupervisor,
+    traffic_store: Any = None,
 ) -> ProxyHubHTTPServer:
     auth = AuthService(store)
     web_root = os.path.realpath(web_dir)
+    reload_lock = threading.Lock()
+    server_started_at = time.time()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 60
 
         def log_message(self, fmt: str, *args: Any) -> None:
             pass
@@ -281,6 +292,10 @@ def create_server(
                 self._send_json(403, {"error": "Forbidden"})
                 return
             if not os.path.isfile(full):
+                ext = os.path.splitext(rel)[1].lower()
+                if ext and ext not in (".html", ".htm"):
+                    self._send_json(404, {"error": "Not found"})
+                    return
                 index_file = os.path.join(web_root, "index.html")
                 if os.path.isfile(index_file):
                     full = index_file
@@ -290,7 +305,11 @@ def create_server(
             ctype, _ = mimetypes.guess_type(full)
             if not ctype:
                 ctype = "application/octet-stream"
-            cache = "public, max-age=31536000, immutable" if "/assets/" in req_path else "no-cache"
+            cache = (
+                "public, max-age=31536000, immutable"
+                if "/assets/" in req_path
+                else "no-cache, must-revalidate"
+            )
             with open(full, "rb") as f:
                 self._send_bytes(200, f.read(), ctype, cache=cache)
 
@@ -325,13 +344,21 @@ def create_server(
                 # ==================== Public / Auth ====================
                 if path == "/api/health" and method == "GET":
                     ver = supervisor.get_version()
-                    self._send_json(200, {
-                        "ok": True,
+                    proc = supervisor.process_status()
+                    mihomo_online = ver is not None
+                    degraded = (
+                        supervisor.manage_process
+                        and proc["binary_available"]
+                        and not mihomo_online
+                        and (time.time() - server_started_at) > 15.0
+                    )
+                    self._send_json(503 if degraded else 200, {
+                        "ok": not degraded,
                         "app": "proxy-core",
                         "version": APP_VERSION,
-                        "mihomo_online": ver is not None,
+                        "mihomo_online": mihomo_online,
                         "mihomo_version": ver.get("version") if isinstance(ver, dict) else None,
-                        "process": supervisor.process_status(),
+                        "process": proc,
                     })
                     return
 
@@ -440,16 +467,25 @@ def create_server(
                 if path == "/api/overview" and method == "GET":
                     ver = supervisor.get_version()
                     rt_proxies: dict[str, Any] = {}
+                    raw_providers: Optional[dict[str, Any]] = None
                     if ver is not None:
                         try:
                             p_resp = supervisor.get_proxies()
                             rt_proxies = p_resp.get("proxies") or {}
                         except MihomoError:
                             pass
+                        try:
+                            raw_providers = supervisor.get_providers()
+                        except MihomoError:
+                            raw_providers = {}
                     cfg_groups = cfg_mgr.list_groups()
-                    prov_lookup = _build_provider_nodes_lookup(supervisor) if ver is not None else {}
+                    prov_lookup = (
+                        _build_provider_nodes_lookup(supervisor, raw_providers)
+                        if ver is not None
+                        else {}
+                    )
                     groups = _merge_runtime_groups(cfg_groups, rt_proxies, prov_lookup)
-                    providers, nodes = _collect_all_nodes(cfg_mgr, supervisor)
+                    providers, nodes = _collect_all_nodes(cfg_mgr, supervisor, raw_providers)
                     listeners = cfg_mgr.list_listeners()
                     self._send_json(200, {
                         "version": APP_VERSION,
@@ -463,6 +499,7 @@ def create_server(
                         "providers": providers,
                         "nodes": nodes,
                         "builtin_proxies": list(BUILTIN_PROXIES),
+                        "custom_rules": cfg_mgr.list_custom_rules(),
                     })
                     return
 
@@ -486,9 +523,10 @@ def create_server(
                     if not body.get("interval"):
                         body["interval"] = st_cfg.get("test_interval", 300)
                     p_map = supervisor.get_provider_node_map()
-                    with cfg_mgr._lock:
-                        prev_raw = cfg_mgr.read_raw()
-                        saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=None)
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=None)
                         reload_res = self._try_reload(prev_raw=prev_raw)
                     self._send_json(200, {"group": saved, "reload": reload_res})
                     return
@@ -506,17 +544,19 @@ def create_server(
                             if not body.get("interval"):
                                 body["interval"] = st_cfg.get("test_interval", 300)
                             p_map = supervisor.get_provider_node_map()
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=gname)
+                            with reload_lock:
+                                with cfg_mgr._lock:
+                                    prev_raw = cfg_mgr.read_raw()
+                                    saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=gname)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
                             self._send_json(200, {"group": saved, "reload": reload_res})
                             return
                         if method == "DELETE":
                             rm_li = (qs.get("remove_listeners", ["1"])[0] != "0")
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                cfg_mgr.delete_group(gname, remove_listeners=rm_li)
+                            with reload_lock:
+                                with cfg_mgr._lock:
+                                    prev_raw = cfg_mgr.read_raw()
+                                    cfg_mgr.delete_group(gname, remove_listeners=rm_li)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
                             self._send_json(200, {"deleted": True, "reload": reload_res})
                             return
@@ -560,9 +600,10 @@ def create_server(
 
                 if path == "/api/listeners" and method == "POST":
                     body = self._read_json()
-                    with cfg_mgr._lock:
-                        prev_raw = cfg_mgr.read_raw()
-                        saved = cfg_mgr.save_listener(body, original_port=None)
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            saved = cfg_mgr.save_listener(body, original_port=None)
                         reload_res = self._try_reload(prev_raw=prev_raw)
                     self._send_json(200, {"listener": saved, "reload": reload_res})
                     return
@@ -572,16 +613,18 @@ def create_server(
                     orig_port = int(port_str)
                     if method == "PUT":
                         body = self._read_json()
-                        with cfg_mgr._lock:
-                            prev_raw = cfg_mgr.read_raw()
-                            saved = cfg_mgr.save_listener(body, original_port=orig_port)
+                        with reload_lock:
+                            with cfg_mgr._lock:
+                                prev_raw = cfg_mgr.read_raw()
+                                saved = cfg_mgr.save_listener(body, original_port=orig_port)
                             reload_res = self._try_reload(prev_raw=prev_raw)
                         self._send_json(200, {"listener": saved, "reload": reload_res})
                         return
                     if method == "DELETE":
-                        with cfg_mgr._lock:
-                            prev_raw = cfg_mgr.read_raw()
-                            cfg_mgr.delete_listener(orig_port)
+                        with reload_lock:
+                            with cfg_mgr._lock:
+                                prev_raw = cfg_mgr.read_raw()
+                                cfg_mgr.delete_listener(orig_port)
                             reload_res = self._try_reload(prev_raw=prev_raw)
                         self._send_json(200, {"deleted": True, "reload": reload_res})
                         return
@@ -594,9 +637,10 @@ def create_server(
 
                 if path == "/api/providers" and method == "POST":
                     body = self._read_json()
-                    with cfg_mgr._lock:
-                        prev_raw = cfg_mgr.read_raw()
-                        saved = cfg_mgr.save_provider(body, original_name=None)
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            saved = cfg_mgr.save_provider(body, original_name=None)
                         reload_res = self._try_reload(prev_raw=prev_raw)
                     self._send_json(200, {"provider": saved, "reload": reload_res})
                     return
@@ -608,17 +652,19 @@ def create_server(
                         pname = parts[0]
                         if method == "PUT":
                             body = self._read_json()
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                saved = cfg_mgr.save_provider(body, original_name=pname)
+                            with reload_lock:
+                                with cfg_mgr._lock:
+                                    prev_raw = cfg_mgr.read_raw()
+                                    saved = cfg_mgr.save_provider(body, original_name=pname)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
                             self._send_json(200, {"provider": saved, "reload": reload_res})
                             return
                         if method == "DELETE":
                             p_map = supervisor.get_provider_node_map()
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                cfg_mgr.delete_provider(pname, provider_node_map=p_map)
+                            with reload_lock:
+                                with cfg_mgr._lock:
+                                    prev_raw = cfg_mgr.read_raw()
+                                    cfg_mgr.delete_provider(pname, provider_node_map=p_map)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
                             self._send_json(200, {"deleted": True, "reload": reload_res})
                             return
@@ -631,9 +677,50 @@ def create_server(
                         self._send_json(200, {"ok": True, "provider": parts[0]})
                         return
 
-                # 6. Traffic / Connections / Logs
+                # 5b. Custom Routing Rules CRUD
+                if path == "/api/rules":
+                    if method == "GET":
+                        targets = list(BUILTIN_PROXIES) + [g["name"] for g in cfg_mgr.list_groups()]
+                        self._send_json(200, {"rules": cfg_mgr.list_custom_rules(), "targets": targets})
+                        return
+                    if method == "POST":
+                        body = self._read_json()
+                        prepend = bool(body.get("prepend", True))
+                        with reload_lock:
+                            with cfg_mgr._lock:
+                                prev_raw = cfg_mgr.read_raw()
+                                saved_rules = cfg_mgr.add_custom_rule(body, prepend=prepend)
+                            reload_res = self._try_reload(prev_raw=prev_raw)
+                        self._send_json(200, {"rules": saved_rules, "reload": reload_res})
+                        return
+                    if method == "PUT":
+                        body = self._read_json()
+                        rules_in = body.get("rules")
+                        if not isinstance(rules_in, list):
+                            raise ValueError("rules 必须是列表")
+                        with reload_lock:
+                            with cfg_mgr._lock:
+                                prev_raw = cfg_mgr.read_raw()
+                                saved_rules = cfg_mgr.save_custom_rules(rules_in)
+                            reload_res = self._try_reload(prev_raw=prev_raw)
+                        self._send_json(200, {"rules": saved_rules, "reload": reload_res})
+                        return
+
+                if path.startswith("/api/rules/") and method == "DELETE":
+                    idx_str = path[len("/api/rules/") :].strip("/")
+                    idx = int(idx_str)
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            saved_rules = cfg_mgr.delete_custom_rule(idx)
+                        reload_res = self._try_reload(prev_raw=prev_raw)
+                    self._send_json(200, {"rules": saved_rules, "reload": reload_res})
+                    return
+
+                # 6. Traffic / Connections / Logs / Runtime Log-Level
                 if path == "/api/traffic" and method == "GET":
                     snap = supervisor.get_traffic_snapshot()
+                    mem = supervisor.get_memory_snapshot()
                     conns = {"connections": [], "uploadTotal": 0, "downloadTotal": 0}
                     try:
                         conns = supervisor.get_connections()
@@ -645,7 +732,26 @@ def create_server(
                         "upload_total": int(conns.get("uploadTotal") or 0),
                         "download_total": int(conns.get("downloadTotal") or 0),
                         "connections": conns.get("connections") or [],
+                        "memory": mem,
+                        "stats": traffic_store.get_summary() if traffic_store is not None else None,
+                        "history": traffic_store.get_history() if traffic_store is not None else [],
+                        "log_level": cfg_mgr.get_core_settings().get("log_level", "info"),
                     })
+                    return
+
+                if path == "/api/runtime/log-level" and method == "POST":
+                    body = self._read_json()
+                    lv = str(body.get("log_level") or "").strip().lower()
+                    if lv not in ALLOWED_LOG_LEVELS:
+                        raise ValueError(f"无效的日志级别：{lv}")
+                    patched_live = False
+                    try:
+                        supervisor.patch_runtime_config({"log-level": lv})
+                        patched_live = True
+                    except MihomoError:
+                        pass
+                    cfg_mgr.update_core_settings({"log_level": lv})
+                    self._send_json(200, {"ok": True, "log_level": lv, "patched_live": patched_live})
                     return
 
                 if path == "/api/connections" and method == "DELETE":
@@ -671,18 +777,33 @@ def create_server(
 
                 # 7. Settings / Raw Config / Reload / Restart
                 if path == "/api/settings" and method == "GET":
+                    ver = supervisor.get_version()
                     self._send_json(200, {
                         "core": cfg_mgr.get_core_settings(),
                         "ui": store.get_settings(),
                         "process": supervisor.process_status(),
+                        "mihomo_online": ver is not None,
+                        "mihomo_version": ver.get("version") if isinstance(ver, dict) else None,
                         "group_names": [g["name"] for g in cfg_mgr.list_groups()],
                     })
+                    return
+
+                if path == "/api/settings/test-ntfy" and method == "POST":
+                    body = self._read_json()
+                    cfg = {**store.get_settings(), **{k: v for k, v in body.items() if k.startswith("ntfy_")}}
+                    ok, msg = ntfy.send_test(cfg)
+                    if not ok:
+                        self._send_json(400, {"ok": False, "error": msg})
+                        return
+                    self._send_json(200, {"ok": True, "message": msg})
                     return
 
                 if path == "/api/settings" and method == "PUT":
                     body = self._read_json()
                     ui_patch = body.get("ui") if isinstance(body.get("ui"), dict) else None
                     core_patch = body.get("core") if isinstance(body.get("core"), dict) else None
+                    if ui_patch is not None and "ntfy_topic" in ui_patch:
+                        ntfy.validate_topic(str(ui_patch.get("ntfy_topic") or ""))
                     cur_ui = store.get_settings()
                     next_test_url = (
                         str(ui_patch["test_url"]).strip()
@@ -700,13 +821,14 @@ def create_server(
                         if ui_patch is not None and "auto_reload" in ui_patch
                         else bool(cur_ui.get("auto_reload", True))
                     )
-                    with cfg_mgr._lock:
-                        prev_raw = cfg_mgr.read_raw()
-                        core_out, need_reload = cfg_mgr.update_core_and_test_url(
-                            core_patch=core_patch,
-                            test_url=next_test_url,
-                            test_interval=next_test_interval,
-                        )
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            core_out, need_reload = cfg_mgr.update_core_and_test_url(
+                                core_patch=core_patch,
+                                test_url=next_test_url,
+                                test_interval=next_test_interval,
+                            )
                         reload_res: dict[str, Any] = (
                             self._try_reload(prev_raw=prev_raw, auto_reload_override=next_auto_reload)
                             if need_reload
@@ -726,12 +848,13 @@ def create_server(
                     body = self._read_json()
                     raw = str(body.get("raw") or "")
                     need_restart = False
-                    with cfg_mgr._lock:
-                        prev_raw = cfg_mgr.read_raw()
-                        prev_endpoint = cfg_mgr.get_controller_endpoint()
-                        cfg_mgr.save_raw(raw)
-                        new_endpoint = cfg_mgr.get_controller_endpoint()
-                        endpoint_changed = new_endpoint != prev_endpoint
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            prev_endpoint = cfg_mgr.get_controller_endpoint()
+                            cfg_mgr.save_raw(raw)
+                            new_endpoint = cfg_mgr.get_controller_endpoint()
+                            endpoint_changed = new_endpoint != prev_endpoint
                         reload_res = self._try_reload(
                             prev_raw=prev_raw,
                             endpoint_override=prev_endpoint if endpoint_changed else None,
