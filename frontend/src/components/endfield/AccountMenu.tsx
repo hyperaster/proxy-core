@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './Button';
+import { useDialog } from './Dialog';
 import { Field } from './Field';
 import { Modal } from './Modal';
 import { useToast } from './Toast';
@@ -10,6 +11,8 @@ export interface AccountMenuProps {
   statusTone?: 'ok' | 'warn';
   onChangeUsername: (newUsername: string) => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  onLogout?: () => Promise<void> | void;
+  logoutMessage?: string;
 }
 
 export function AccountMenu({
@@ -17,8 +20,11 @@ export function AccountMenu({
   statusTone = 'ok',
   onChangeUsername,
   onChangePassword,
+  onLogout,
+  logoutMessage,
 }: AccountMenuProps) {
   const { toast } = useToast();
+  const { confirm } = useDialog();
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeModal, setActiveModal] = useState<'none' | 'username' | 'password'>('none');
 
@@ -42,7 +48,7 @@ export function AccountMenu({
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
     const right = Math.max(10, Math.round(window.innerWidth - rect.right));
-    const top = Math.min(window.innerHeight - 110, Math.round(rect.bottom + 4));
+    const top = Math.min(window.innerHeight - 156, Math.round(rect.bottom + 4));
     setPos({ right, top });
   }, []);
 
@@ -93,6 +99,23 @@ export function AccountMenu({
     setNewPw('');
     setPwErr('');
     setActiveModal('password');
+  };
+
+  const handleLogoutClick = async () => {
+    if (!onLogout) return;
+    setMenuOpen(false);
+    const ok = await confirm({
+      title: '退出当前账号',
+      message: logoutMessage || '退出后需重新输入账号密码才能继续使用，确认退出？',
+      confirmLabel: '确认退出',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await onLogout();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const submitUsername = async (e: React.FormEvent) => {
@@ -160,7 +183,7 @@ export function AccountMenu({
         data-fp-keep="1"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        title={`当前账号：${username}，点击管理账号与密码`}
+        title={`当前账号：${username}，点击管理账号、密码或退出登录`}
         onClick={() => setMenuOpen(prev => !prev)}
         className={`ef-pressable inline-flex items-center gap-1.5 h-[30px] px-2 sm:px-2.5 ef-mono text-[11px] font-bold border max-w-[118px] sm:max-w-[152px] cursor-pointer transition-colors ${
           menuOpen
@@ -207,10 +230,22 @@ export function AccountMenu({
               type="button"
               role="menuitem"
               onClick={openPasswordModal}
-              className="w-full text-left px-3 py-2 text-[12.5px] font-bold text-[var(--text)] bg-transparent border-0 cursor-pointer hover:bg-[var(--surface-2)] hover:text-[var(--accent-ui)] transition-colors"
+              className={`w-full text-left px-3 py-2 text-[12.5px] font-bold text-[var(--text)] bg-transparent border-0 ${
+                onLogout ? 'border-b border-[var(--border)]' : ''
+              } cursor-pointer hover:bg-[var(--surface-2)] hover:text-[var(--accent-ui)] transition-colors`}
             >
               修改密码
             </button>
+            {onLogout && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleLogoutClick()}
+                className="w-full text-left px-3 py-2 text-[12.5px] font-bold text-[var(--danger)] bg-transparent border-0 cursor-pointer hover:bg-[var(--danger-bg)] transition-colors"
+              >
+                退出账号
+              </button>
+            )}
           </div>,
           document.body,
         )}

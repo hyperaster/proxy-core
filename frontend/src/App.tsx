@@ -199,7 +199,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.2.5"
+      brandVersion="V0.2.6"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -221,6 +221,7 @@ function ProxyHubWorkspace({
             const res = await proxyApi.changePassword(curPw, newPw);
             onUserUpdated(res.user);
           }}
+          onLogout={onLogout}
         />
       }
       sysMeta={sysMeta}

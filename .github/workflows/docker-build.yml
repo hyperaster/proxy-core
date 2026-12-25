@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.2.5)
+        description: Optional release tag (e.g. v0.2.6)
         required: false
-        default: v0.2.5
+        default: v0.2.6
 
 concurrency:
   group: proxy-core-docker-build
@@ -172,6 +172,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.5' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.6' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
