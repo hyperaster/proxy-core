@@ -47,9 +47,13 @@ export function useNavHistory(
   const activeIds = layers.filter(l => l.active).map(l => l.id);
   const activeKey = activeIds.join('|');
 
-  // Stamp the base history entry on mount so Back-to-base is distinguishable from manual hash edits
+  // Disable browser auto scroll-restoration so history.go(-1) / Back closing an overlay
+  // never snaps the page back to the scroll position when the overlay opened.
   useEffect(() => {
     try {
+      if ('scrollRestoration' in window.history) {
+        window.history.scrollRestoration = 'manual';
+      }
       const cur = (window.history.state as EfHistoryState | null) || {};
       if (typeof cur.efDepth !== 'number' && !cur.efBase) {
         window.history.replaceState({ ...cur, efBase: true, efDepth: 0 }, '');
@@ -107,6 +111,9 @@ export function useNavHistory(
     if (excessBack > 0) {
       ignorePopRef.current += 1;
       try {
+        if ('scrollRestoration' in window.history) {
+          window.history.scrollRestoration = 'manual';
+        }
         window.history.go(-excessBack);
       } catch {
         ignorePopRef.current = Math.max(0, ignorePopRef.current - 1);

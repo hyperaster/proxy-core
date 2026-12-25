@@ -272,20 +272,66 @@ class MihomoSupervisor:
         except Exception:
             pass
 
+    def _read_proc_memory(self) -> tuple[int, int]:
+        """Read resident set size (VmRSS) of the managed mihomo subprocess from /proc on Linux."""
+        with self._proc_lock:
+            proc = self._proc
+            pid = proc.pid if (proc is not None and proc.poll() is None) else None
+        if not pid:
+            return 0, 0
+        inuse = 0
+        oslimit = 0
+        try:
+            with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            inuse = int(parts[1]) * 1024
+                        break
+        except OSError:
+            return 0, 0
+        for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            try:
+                raw = open(cg_path, "r", encoding="utf-8").read().strip()
+                if raw.isdigit():
+                    val = int(raw)
+                    # Ignore kernel "unlimited" sentinel values (>= 1 TiB)
+                    if 0 < val < (1 << 40):
+                        oslimit = val
+                        break
+            except OSError:
+                continue
+        return inuse, oslimit
+
     def _sample_memory_once(self) -> None:
+        inuse = 0
+        oslimit = 0
         try:
             base, secret = self.cfg_mgr.get_controller_endpoint()
             hdrs = {"Authorization": f"Bearer {secret}"} if secret else {}
             req = urllib.request.Request(f"{base}/memory", headers=hdrs, method="GET")
             with self._opener.open(req, timeout=3.0) as resp:
-                raw_line = resp.readline()
-            if raw_line:
-                data = json.loads(raw_line.decode("utf-8", errors="ignore").strip())
-                with self._traffic_lock:
-                    self._memory["inuse"] = int(data.get("inuse", 0))
-                    self._memory["oslimit"] = int(data.get("oslimit", 0))
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line:
+                        continue
+                    data = json.loads(line)
+                    inuse = int(data.get("inuse", 0))
+                    oslimit = int(data.get("oslimit", 0))
+                    break
         except Exception:
             pass
+        if inuse <= 0:
+            p_inuse, p_limit = self._read_proc_memory()
+            if p_inuse > 0:
+                inuse = p_inuse
+                if oslimit <= 0:
+                    oslimit = p_limit
+        if inuse > 0:
+            with self._traffic_lock:
+                self._memory["inuse"] = inuse
+                self._memory["oslimit"] = oslimit
 
     def _patrol_providers_once(self) -> None:
         if self.store is None:
@@ -368,6 +414,9 @@ class MihomoSupervisor:
     def _patrol_loop(self) -> None:
         """Periodic lightweight loop: sample mihomo /memory (15s) & patrol subscriptions (15m)."""
         last_patrol = time.time() - 840.0  # first patrol ~60s after boot
+        # Sample memory shortly after boot so UI shows real RSS immediately without waiting 15s
+        if not self._stop_event.wait(2.0):
+            self._sample_memory_once()
         while not self._stop_event.wait(15.0):
             self._sample_memory_once()
             now = time.time()
@@ -381,7 +430,15 @@ class MihomoSupervisor:
 
     def get_memory_snapshot(self) -> dict[str, int]:
         with self._traffic_lock:
-            return dict(self._memory)
+            snap = dict(self._memory)
+        if snap.get("inuse", 0) <= 0:
+            p_inuse, p_limit = self._read_proc_memory()
+            if p_inuse > 0:
+                snap = {"inuse": p_inuse, "oslimit": p_limit}
+                with self._traffic_lock:
+                    self._memory["inuse"] = p_inuse
+                    self._memory["oslimit"] = p_limit
+        return snap
 
     def process_status(self) -> dict[str, Any]:
         with self._proc_lock:

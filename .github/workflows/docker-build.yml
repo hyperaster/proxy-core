@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.2.6)
+        description: Optional release tag (e.g. v0.2.7)
         required: false
-        default: v0.2.6
+        default: v0.2.7
 
 concurrency:
   group: proxy-core-docker-build
@@ -152,6 +152,11 @@ jobs:
           )
           assert 'LISTENER_PORTS_OPEN_OK' in chk.stdout, chk.stdout + chk.stderr
 
+          # 5b. Verify /api/traffic reports real non-zero Mihomo memory RSS
+          st, raw = req('GET', '/api/traffic', tok=tok)
+          tr = json.loads(raw)
+          assert st == 200 and int((tr.get('memory') or {}).get('inuse') or 0) > 0, f'Memory RSS not reported: {tr.get("memory")}'
+
           # 6. Clean up group
           st, raw = req('DELETE', '/api/groups/SMOKE-GROUP?remove_listeners=1', tok=tok)
           assert st == 200 and json.loads(raw)['deleted'] is True
@@ -172,6 +177,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.6' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.7' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
