@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.2.8)
+        description: Optional release tag (e.g. v0.2.9)
         required: false
-        default: v0.2.8
+        default: v0.2.9
 
 concurrency:
   group: proxy-core-docker-build
@@ -101,7 +101,7 @@ jobs:
           assert st == 200, f'Setup failed: {st} {raw}'
           tok = json.loads(raw)['token']
 
-          # 4. Create group + SOCKS5 & HTTP listeners with cn_direct=True and verify hot reload
+          # 4. Create group + unified mixed listener (11031) with cn_direct=True and verify hot reload
           st, raw = req('POST', '/api/groups', {
               'name': 'SMOKE-GROUP',
               'type': 'select',
@@ -109,15 +109,14 @@ jobs:
               'selected_nodes': ['DIRECT'],
               'cn_direct': True,
               'listeners': [
-                  {'type': 'socks', 'port': 11081, 'listen': '0.0.0.0', 'udp': True},
-                  {'type': 'http', 'port': 11181, 'listen': '0.0.0.0'},
+                  {'type': 'mixed', 'port': 11031, 'listen': '0.0.0.0', 'udp': True},
               ],
           }, tok=tok)
           assert st == 200, f'Create group failed: {st} {raw}'
           res = json.loads(raw)
           assert res['reload']['reloaded'] is True, f'Hot reload failed: {res}'
           assert res['group']['cn_direct'] is True, f'cn_direct not enabled: {res}'
-          assert len(res['group']['listeners']) == 2
+          assert len(res['group']['listeners']) == 1 and res['group']['listeners'][0]['type'] == 'mixed'
 
           # 4b. Test global cn_direct & default_target via PUT /api/settings
           st, raw = req('PUT', '/api/settings', {
@@ -131,13 +130,13 @@ jobs:
           assert sres['core']['cn_direct'] is True and sres['core']['default_target'] == 'SMOKE-GROUP'
           assert sres['reload']['reloaded'] is True, f'Global routing hot reload failed: {sres}'
 
-          # 5. Verify mihomo actually opened SOCKS5 (11081) and HTTP (11181) listener ports inside container
+          # 5. Verify mihomo actually opened mixed (11031) listener port inside container
           import subprocess
           chk = subprocess.run(
               [
                   'docker', 'exec', 'px-smoke', 'python3', '-c',
                   'import socket, time\n'
-                  'for p in (11081, 11181):\n'
+                  'for p in (11031,):\n'
                   '    ok = False\n'
                   '    for _ in range(10):\n'
                   '        try:\n'
@@ -177,6 +176,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.8' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/proxy-core:${{ inputs.tag || 'v0.2.9' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
