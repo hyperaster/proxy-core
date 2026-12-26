@@ -299,30 +299,37 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
 
         <Panel idx="02" title="KERNEL LOGS // MIHOMO 运行日志" tag={`${filteredLogs.length} LINES`}>
           <div className="flex flex-col gap-3">
-            {/* Unified search box ABOVE log-level filter bar */}
-            <div className="flex items-center bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
-              <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
-                SEARCH &gt;
-              </span>
-              <input
-                type="text"
-                value={logSearch}
-                onChange={e => setLogSearch(e.target.value)}
-                placeholder="搜索日志关键词..."
-                className="flex-1 min-w-0 py-2 pr-2 text-[13px] bg-transparent border-0 outline-none text-[var(--text)]"
-              />
-              {logSearch && (
-                <button
-                  type="button"
-                  onClick={() => setLogSearch('')}
-                  aria-label="清空搜索"
-                  className="px-2.5 py-2 text-[12px] font-bold text-[var(--text-3)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer shrink-0"
-                >
-                  ✕
-                </button>
-              )}
+            {/* Row 1: Shortened search box on the left + 清空日志 on the right */}
+            <div className="flex items-center justify-between gap-2.5 flex-wrap">
+              <div className="flex items-center flex-1 min-w-[220px] sm:max-w-[520px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
+                <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
+                  SEARCH &gt;
+                </span>
+                <input
+                  type="text"
+                  value={logSearch}
+                  onChange={e => setLogSearch(e.target.value)}
+                  placeholder="搜索日志关键词..."
+                  className="flex-1 min-w-0 py-1.5 pr-2 text-[13px] bg-transparent border-0 outline-none text-[var(--text)]"
+                />
+                {logSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLogSearch('')}
+                    aria-label="清空搜索"
+                    className="px-2.5 py-1.5 text-[12px] font-bold text-[var(--text-3)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer shrink-0"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              <Button size="sm" onClick={() => void handleClearLogs()}>
+                清空日志
+              </Button>
             </div>
 
+            {/* Row 2: Log-level filters left + 重置筛选 flush-right */}
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <OptionGroup
                 value={logLevel}
@@ -336,22 +343,18 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
                 ]}
               />
 
-              <div className="flex items-center gap-2 ml-auto">
-                <Button size="sm" onClick={() => void handleClearLogs()}>
-                  清空日志
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!logFilterActive}
-                  onClick={() => {
-                    setLogLevel('ALL');
-                    setLogSearch('');
-                  }}
-                >
-                  重置筛选
-                </Button>
-              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-auto"
+                disabled={!logFilterActive}
+                onClick={() => {
+                  setLogLevel('ALL');
+                  setLogSearch('');
+                }}
+              >
+                重置筛选
+              </Button>
             </div>
 
             <div className="p-3 border border-[var(--border-strong)] bg-[var(--surface)] ef-mono text-[11.5px] leading-relaxed max-h-[340px] overflow-y-auto flex flex-col gap-1">

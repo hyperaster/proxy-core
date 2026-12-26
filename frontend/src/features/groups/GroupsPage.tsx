@@ -88,6 +88,17 @@ export function GroupsPage({
 
   const [sortMode, setSortMode] = useState<NodeSortMode>('default');
   const [onlyUsable, setOnlyUsable] = useState(false);
+  const [isXl, setIsXl] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1280px)').matches : true,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const onChange = (e: MediaQueryListEvent) => setIsXl(e.matches);
+    setIsXl(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const groups = overview?.groups || [];
   const listeners = overview?.listeners || [];
@@ -355,50 +366,56 @@ export function GroupsPage({
               + 创建第一个策略组
             </Button>
           </div>
-        ) : (
-          <div className="ef-masonry-2">
-            {groups.map((g, idx) => {
-              const rawNodes = g.runtime_nodes || [];
+        ) : (() => {
+          const prepared = groups.map((g, idx) => {
+            const rawNodes = g.runtime_nodes || [];
+            const processedNodes = rawNodes
+              .filter(n => {
+                if (!onlyUsable) return true;
+                if (n.name === g.now || NON_TESTABLE_NODES.has(n.name)) return true;
+                const d = resolveDelay(n.name, n.delay);
+                return d != null && d > 0;
+              })
+              .slice();
 
-              const processedNodes = rawNodes
-                .filter(n => {
-                  if (!onlyUsable) return true;
-                  if (n.name === g.now || NON_TESTABLE_NODES.has(n.name)) return true;
-                  const d = resolveDelay(n.name, n.delay);
-                  return d != null && d > 0;
-                })
-                .slice();
+            if (sortMode === 'name_asc') {
+              processedNodes.sort((a, b) =>
+                a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }),
+              );
+            } else if (sortMode === 'name_desc') {
+              processedNodes.sort((a, b) =>
+                b.name.localeCompare(a.name, 'zh-CN', { numeric: true, sensitivity: 'base' }),
+              );
+            } else if (sortMode === 'delay_asc' || sortMode === 'delay_desc') {
+              processedNodes.sort((a, b) => {
+                const da = resolveDelay(a.name, a.delay);
+                const db = resolveDelay(b.name, b.delay);
+                const hasA = da != null && da > 0;
+                const hasB = db != null && db > 0;
+                if (hasA && hasB) return sortMode === 'delay_asc' ? da - db : db - da;
+                if (hasA !== hasB) return hasA ? -1 : 1;
+                const rankA = da === 0 ? 1 : 0;
+                const rankB = db === 0 ? 1 : 0;
+                return rankA - rankB;
+              });
+            }
 
-              if (sortMode === 'name_asc') {
-                processedNodes.sort((a, b) =>
-                  a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }),
-                );
-              } else if (sortMode === 'name_desc') {
-                processedNodes.sort((a, b) =>
-                  b.name.localeCompare(a.name, 'zh-CN', { numeric: true, sensitivity: 'base' }),
-                );
-              } else if (sortMode === 'delay_asc' || sortMode === 'delay_desc') {
-                processedNodes.sort((a, b) => {
-                  const da = resolveDelay(a.name, a.delay);
-                  const db = resolveDelay(b.name, b.delay);
-                  const hasA = da != null && da > 0;
-                  const hasB = db != null && db > 0;
-                  if (hasA && hasB) return sortMode === 'delay_asc' ? da - db : db - da;
-                  if (hasA !== hasB) return hasA ? -1 : 1;
-                  const rankA = da === 0 ? 1 : 0;
-                  const rankB = db === 0 ? 1 : 0;
-                  return rankA - rankB;
-                });
-              }
+            const estHeight =
+              148 +
+              Math.max(1, g.listeners.length) * 44 +
+              Math.max(1, Math.ceil(processedNodes.length / 2)) * 38;
+            return { g, idx, rawNodes, processedNodes, estHeight };
+          });
 
-              const activeNode = rawNodes.find(n => n.name === g.now);
-              const activeDelay = g.now ? resolveDelay(g.now, activeNode?.delay ?? null) : null;
+          const renderCard = ({ g, idx, rawNodes, processedNodes }: (typeof prepared)[number]) => {
+            const activeNode = rawNodes.find(n => n.name === g.now);
+            const activeDelay = g.now ? resolveDelay(g.now, activeNode?.delay ?? null) : null;
 
-              return (
-                <article
-                  key={g.name}
-                  className="ef-chamfer-card relative bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col justify-between transition-[border-color,transform] duration-150 hover:border-[var(--accent-ui)] hover:-translate-y-0.5 min-w-0"
-                >
+            return (
+              <article
+                key={g.name}
+                className="ef-chamfer-card relative bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col justify-between transition-[border-color,transform] duration-150 hover:border-[var(--accent-ui)] hover:-translate-y-0.5 min-w-0"
+              >
                   {/* Group Header */}
                   <div className="ef-prts-mask relative px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-start justify-between gap-2 overflow-hidden">
                     <div className="relative z-[1] min-w-0 flex-1">
@@ -574,10 +591,34 @@ export function GroupsPage({
                     )}
                   </div>
                 </article>
-              );
-            })}
-          </div>
-        )}
+            );
+          };
+
+          if (!isXl) {
+            return <div className="flex flex-col gap-4">{prepared.map(renderCard)}</div>;
+          }
+
+          const leftCol: typeof prepared = [];
+          const rightCol: typeof prepared = [];
+          let leftH = 0;
+          let rightH = 0;
+          for (const item of prepared) {
+            if (leftH <= rightH) {
+              leftCol.push(item);
+              leftH += item.estHeight;
+            } else {
+              rightCol.push(item);
+              rightH += item.estHeight;
+            }
+          }
+
+          return (
+            <div className="grid grid-cols-2 gap-4 items-start">
+              <div className="flex flex-col gap-4 min-w-0">{leftCol.map(renderCard)}</div>
+              <div className="flex flex-col gap-4 min-w-0">{rightCol.map(renderCard)}</div>
+            </div>
+          );
+        })()}
       </Panel>
     </section>
   );
