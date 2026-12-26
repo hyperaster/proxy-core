@@ -17,7 +17,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
