@@ -22,7 +22,6 @@ interface ListenerDraft {
   id: string;
   name: string;
   autoName: boolean;
-  type: 'socks' | 'http' | 'mixed';
   port: string;
   listen: string;
   udp: boolean;
@@ -41,24 +40,22 @@ function compileMihomoRegex(pattern: string): RegExp {
   return new RegExp(trimmed);
 }
 
-function suggestNextPort(
-  type: 'socks' | 'http' | 'mixed',
-  allListeners: ListenerItem[],
-  drafts: ListenerDraft[],
-): number {
+function suggestNextPort(allListeners: ListenerItem[], drafts: ListenerDraft[]): number {
   const used = new Set<number>();
   allListeners.forEach(l => used.add(l.port));
   drafts.forEach(d => {
     const p = Number(d.port);
     if (p > 0) used.add(p);
   });
-  let base = type === 'socks' ? 1081 : type === 'http' ? 1181 : 7891;
+  for (let p = 11031; p <= 11039; p += 1) {
+    if (!used.has(p)) return p;
+  }
+  let base = 11040;
   while (used.has(base) && base < 65535) base += 1;
   return base;
 }
 
-function formatProxyUrl(type: 'socks' | 'http' | 'mixed', host: string, port: string, user?: string, pass?: string): string {
-  const scheme = type === 'socks' ? 'socks5' : 'http';
+function formatProxyUrl(scheme: 'http' | 'socks5', host: string, port: string, user?: string, pass?: string): string {
   const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass || '')}@` : '';
   return `${scheme}://${auth}${host}:${port || '?'}`;
 }
@@ -138,8 +135,10 @@ export function GroupComposerModal({
         (curEdit.listeners || []).map((li, idx) => ({
           id: `li-${idx}-${li.port}`,
           name: li.name,
-          autoName: !li.name || li.name === `${li.type}-${curEdit.name}-${li.port}`,
-          type: li.type,
+          autoName:
+            !li.name ||
+            li.name === `${li.type}-${curEdit.name}-${li.port}` ||
+            li.name === `mixed-${curEdit.name}-${li.port}`,
           port: String(li.port),
           listen: li.listen || '0.0.0.0',
           udp: li.udp ?? true,
@@ -217,17 +216,16 @@ export function GroupComposerModal({
     setUseProviders(prev => (prev.includes(pname) ? prev.filter(x => x !== pname) : [...prev, pname]));
   };
 
-  const addListenerDraft = (ltype: 'socks' | 'http' | 'mixed') => {
+  const addListenerDraft = () => {
     const otherListeners = allListeners.filter(l => l.proxy !== (editingGroup?.name ?? ''));
-    const nextPort = suggestNextPort(ltype, otherListeners, listeners);
+    const nextPort = suggestNextPort(otherListeners, listeners);
     const groupSlug = name.trim() || 'group';
     setListeners(prev => [
       ...prev,
       {
         id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: `${ltype}-${groupSlug}-${nextPort}`,
+        name: `mixed-${groupSlug}-${nextPort}`,
         autoName: true,
-        type: ltype,
         port: String(nextPort),
         listen: '0.0.0.0',
         udp: true,
@@ -242,9 +240,9 @@ export function GroupComposerModal({
       prev.map(item => {
         if (item.id !== id) return item;
         const next = { ...item, ...patch };
-        if (next.autoName && (patch.type !== undefined || patch.port !== undefined)) {
+        if (next.autoName && patch.port !== undefined) {
           const groupSlug = name.trim() || 'group';
-          next.name = `${next.type}-${groupSlug}-${next.port || '0'}`;
+          next.name = `mixed-${groupSlug}-${next.port || '0'}`;
         }
         return next;
       }),
@@ -288,7 +286,7 @@ export function GroupComposerModal({
         toast(`代理端口无效：${d.port}`);
         return;
       }
-      const baseName = d.autoName || !d.name.trim() ? `${d.type}-${trimmedName}-${portNum}` : d.name.trim();
+      const baseName = d.autoName || !d.name.trim() ? `mixed-${trimmedName}-${portNum}` : d.name.trim();
       let finalName = baseName;
       let seq = 2;
       while (usedListenerNames.has(finalName)) {
@@ -298,7 +296,7 @@ export function GroupComposerModal({
       usedListenerNames.add(finalName);
       compiledListeners.push({
         name: finalName,
-        type: d.type,
+        type: 'mixed',
         port: portNum,
         listen: d.listen.trim() || '0.0.0.0',
         proxy: trimmedName,
@@ -366,7 +364,7 @@ export function GroupComposerModal({
               取消
             </Button>
             <Button variant="accent" onClick={() => void handleSubmit()} disabled={saving}>
-              {saving ? '保存并热重载...' : '保存并应用 // APPLY'}
+              {saving ? '保存中...' : 'APPLY // 保存'}
             </Button>
           </div>
         </div>
@@ -376,14 +374,14 @@ export function GroupComposerModal({
         {/* 1. Basic Info */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field
-            label="GROUP NAME // 策略组名称"
+            label="策略组名称"
             value={name}
             onChange={e => setName(e.target.value)}
             hint="用于在规则与多端口入站中引用该策略组。"
             required
           />
           <div className="flex flex-col gap-1.5">
-            <label className="text-[12.5px] font-bold text-[var(--text)]">STRATEGY // 调度策略</label>
+            <label className="text-[12.5px] font-bold text-[var(--text)]">调度策略</label>
             <OptionGroup
               value={groupType}
               onChange={v => setGroupType(v as typeof groupType)}
@@ -400,17 +398,17 @@ export function GroupComposerModal({
         <div className="flex flex-col gap-1.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex flex-col gap-0.5">
-              <label className="text-[12.5px] font-bold text-[var(--text)]">ROUTING // 分流规则</label>
+              <label className="text-[12.5px] font-bold text-[var(--text)]">分流规则</label>
               <span className="text-[11.5px] text-[var(--text-3)]">
-                开启「中国大陆直连」后，绑定本组的专属 SOCKS5 / HTTP / MIXED 端口将通过 SUB-RULES 自动直连局域网与中国大陆 IP。
+                开启「大陆地址直连」后，绑定本组的混合代理端口将通过 SUB-RULES 自动直连局域网与中国大陆 IP。
               </span>
             </div>
             <OptionGroup
               value={cnDirect ? 'cn_direct' : 'all'}
               onChange={v => setCnDirect(v === 'cn_direct')}
               options={[
-                { value: 'all', label: '全部走本组代理' },
-                { value: 'cn_direct', label: '中国大陆直连' },
+                { value: 'all', label: '全部流量代理' },
+                { value: 'cn_direct', label: '大陆地址直连' },
               ]}
             />
           </div>
@@ -421,16 +419,17 @@ export function GroupComposerModal({
             {groupType === 'url-test' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field
-                  label="TOLERANCE // 容差（毫秒）"
+                  label="测速容差"
                   type="number"
                   value={tolerance}
                   onChange={e => setTolerance(e.target.value)}
+                  hint="单位为毫秒，延迟差值低于容差时保持当前节点。"
                 />
               </div>
             )}
             {groupType === 'load-balance' && (
               <div className="flex flex-col gap-1.5">
-                <label className="text-[12.5px] font-bold text-[var(--text)]">BALANCE STRATEGY // 均衡算法</label>
+                <label className="text-[12.5px] font-bold text-[var(--text)]">均衡算法</label>
                 <OptionGroup
                   value={strategy}
                   onChange={setStrategy}
@@ -523,7 +522,7 @@ export function GroupComposerModal({
                       onClick={() => setNodeSearch(prev => (prev === r ? '' : r))}
                       className={`ef-pressable px-2 py-0.5 text-[11.5px] font-bold border cursor-pointer ${
                         nodeSearch === r
-                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                          ? 'ef-active-accent bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
                           : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
                       }`}
                     >
@@ -587,13 +586,12 @@ export function GroupComposerModal({
                       key={item}
                       type="button"
                       onClick={() => toggleNode(item)}
-                      className={`ef-pressable px-2 py-0.5 ef-mono text-[11px] font-bold border cursor-pointer ${
+                      className={`ef-pressable px-2.5 py-0.5 ef-mono text-[11px] font-bold border cursor-pointer ${
                         checked
-                          ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                          ? 'ef-active-accent bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
                           : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
                       }`}
                     >
-                      {checked ? '✓ ' : '+ '}
                       {item}
                     </button>
                   );
@@ -605,7 +603,7 @@ export function GroupComposerModal({
                 {selectableNodes.length === 0 ? (
                   <div className="col-span-full py-8 text-center text-[12.5px] text-[var(--text-3)]">
                     {nodes.length === 0
-                      ? '当前尚未加载到订阅节点，请先在「订阅与节点」页添加并刷新订阅。'
+                      ? '当前尚未加载到订阅节点，请先在「订阅节点」页添加并刷新订阅。'
                       : '当前筛选条件无匹配节点。'}
                   </div>
                 ) : (
@@ -663,10 +661,10 @@ export function GroupComposerModal({
           ) : (
             <div className="ef-anim-fade p-3.5 flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] font-bold text-[var(--text)]">PROVIDERS // 引用订阅源</span>
+                <span className="text-[12.5px] font-bold text-[var(--text)]">引用订阅源</span>
                 <div className="flex flex-wrap gap-2">
                   {providers.length === 0 ? (
-                    <span className="text-[12px] text-[var(--text-3)]">暂无订阅源，请先在「订阅与节点」页添加。</span>
+                    <span className="text-[12px] text-[var(--text-3)]">暂无订阅源，请先在「订阅节点」页添加。</span>
                   ) : (
                     providers.map(p => {
                       const active = useProviders.includes(p.name);
@@ -677,11 +675,10 @@ export function GroupComposerModal({
                           onClick={() => toggleUseProvider(p.name)}
                           className={`ef-pressable px-3 py-1.5 ef-mono text-[12px] font-bold border cursor-pointer ${
                             active
-                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                              ? 'ef-active-accent bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
                               : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
                           }`}
                         >
-                          {active ? '✓ ' : '+ '}
                           {p.name} ({p.node_count})
                         </button>
                       );
@@ -707,13 +704,15 @@ export function GroupComposerModal({
               )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <Field
-                  label="FILTER // 包含正则"
+                  label="包含正则"
+                  optional
                   value={filterExpr}
                   onChange={e => setFilterExpr(e.target.value)}
                   hint="区分大小写（与 MIHOMO RE2 一致），如需忽略大小写请以 (?i) 开头；留空表示纳入全部。"
                 />
                 <Field
-                  label="EXCLUDE FILTER // 排除正则"
+                  label="排除正则"
+                  optional
                   value={excludeExpr}
                   onChange={e => setExcludeExpr(e.target.value)}
                   hint="匹配该正则的节点将从策略组中排除（默认区分大小写）。"
@@ -747,7 +746,7 @@ export function GroupComposerModal({
           )}
         </div>
 
-        {/* 3. Bound Listeners (SOCKS5 / HTTP / MIXED) */}
+        {/* 3. Bound Listeners (Unified MIXED HTTP/SOCKS5) */}
         <div className="border border-[var(--border-strong)] bg-[var(--surface-2)]">
           <div className="px-3.5 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
@@ -755,26 +754,18 @@ export function GroupComposerModal({
                 02
               </span>
               <span className="text-[13.5px] font-extrabold text-[var(--text)]">
-                LISTENERS // 专属 SOCKS5 与 HTTP 代理端口
+                LISTENERS // 专属代理端口
               </span>
             </div>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Button size="sm" onClick={() => addListenerDraft('socks')}>
-                + 添加 SOCKS5 端口
-              </Button>
-              <Button size="sm" onClick={() => addListenerDraft('http')}>
-                + 添加 HTTP 端口
-              </Button>
-              <Button size="sm" onClick={() => addListenerDraft('mixed')}>
-                + 添加 MIXED 端口
-              </Button>
-            </div>
+            <Button size="sm" onClick={addListenerDraft}>
+              + 添加代理端口
+            </Button>
           </div>
 
           <div className="p-3.5 flex flex-col gap-3">
             {listeners.length === 0 ? (
               <div className="py-5 text-center text-[12.5px] text-[var(--text-3)] border border-dashed border-[var(--border)]">
-                当前策略组尚未绑定独立入站端口，可点击上方按钮快速分配 SOCKS5 或 HTTP 代理地址。
+                当前策略组尚未绑定独立入站端口，可点击上方按钮快速分配代理端口（默认 11031–11039，同时支持 HTTP / SOCKS5）。
               </div>
             ) : (
               listeners.map(li => (
@@ -783,18 +774,15 @@ export function GroupComposerModal({
                   className="ef-anim-fade p-3 border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3"
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <OptionGroup
-                        value={li.type}
-                        onChange={v => updateListenerDraft(li.id, { type: v as ListenerDraft['type'] })}
-                        options={[
-                          { value: 'socks', label: 'SOCKS5' },
-                          { value: 'http', label: 'HTTP' },
-                          { value: 'mixed', label: 'MIXED' },
-                        ]}
-                      />
-                      <span className="ef-mono text-[11.5px] font-bold text-[var(--ok)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)]">
-                        {formatProxyUrl(li.type, effectiveHost, li.port, li.authUser, li.authPass)}
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <span className="ef-mono text-[10.5px] font-extrabold px-2 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] shrink-0">
+                        HTTP / SOCKS5
+                      </span>
+                      <span className="ef-mono text-[11px] font-bold text-[var(--ok)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] truncate max-w-full">
+                        {formatProxyUrl('http', effectiveHost, li.port, li.authUser, li.authPass)}
+                      </span>
+                      <span className="ef-mono text-[11px] font-bold text-[var(--text-2)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] truncate max-w-full">
+                        {formatProxyUrl('socks5', effectiveHost, li.port, li.authUser, li.authPass)}
                       </span>
                     </div>
                     <Button size="sm" variant="danger" onClick={() => removeListenerDraft(li.id)}>
@@ -802,37 +790,46 @@ export function GroupComposerModal({
                     </Button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <Field
-                      label="PORT // 端口"
+                      label="监听端口"
                       type="number"
                       value={li.port}
                       onChange={e => updateListenerDraft(li.id, { port: e.target.value })}
                     />
                     <Field
-                      label="LISTEN // 监听地址"
+                      label="监听地址"
                       value={li.listen}
                       onChange={e => updateListenerDraft(li.id, { listen: e.target.value })}
                     />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-start">
                     <Field
-                      label="USER // 鉴权账号（可选）"
+                      label="鉴权账号"
+                      optional
                       value={li.authUser}
                       onChange={e => updateListenerDraft(li.id, { authUser: e.target.value })}
                     />
                     <Field
-                      label="PASS // 鉴权密码（可选）"
+                      label="鉴权密码"
+                      optional
                       passwordToggle
                       value={li.authPass}
                       onChange={e => updateListenerDraft(li.id, { authPass: e.target.value })}
                     />
-                  </div>
-
-                  {(li.type === 'socks' || li.type === 'mixed') && (
-                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
-                      <span className="text-[12px] text-[var(--text-2)]">启用 UDP 转发支持</span>
-                      <Switch checked={li.udp} onCheckedChange={v => updateListenerDraft(li.id, { udp: v })} />
+                    <div className="flex flex-col gap-1.5 shrink-0">
+                      <label className="text-[12.5px] font-bold text-[var(--text)] whitespace-nowrap">
+                        UDP 转发
+                      </label>
+                      <div className="h-[38px] px-3 border border-[var(--border-strong)] bg-[var(--surface-2)] flex items-center justify-center">
+                        <Switch
+                          checked={li.udp}
+                          onCheckedChange={v => updateListenerDraft(li.id, { udp: v })}
+                        />
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </div>
               ))
             )}

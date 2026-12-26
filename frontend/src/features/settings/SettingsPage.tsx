@@ -19,7 +19,6 @@ import {
 interface SettingsPageProps {
   groupNames?: string[];
   onRefreshOverview: () => Promise<void>;
-  onLogout: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -37,7 +36,6 @@ function fmtUptime(sec: number): string {
 export function SettingsPage({
   groupNames = [],
   onRefreshOverview,
-  onLogout,
   onDirtyChange,
 }: SettingsPageProps) {
   const { toast } = useToast();
@@ -91,12 +89,12 @@ export function SettingsPage({
     const opts: DropdownOption[] = effectiveGroupNames.map(g => ({
       value: g,
       label: g,
-      sub: 'PROXY GROUP // 策略组',
+      sub: '策略组',
     }));
     opts.push({
       value: 'DIRECT',
-      label: 'DIRECT // 全部直连',
-      sub: 'BUILTIN // 直连出口',
+      label: 'DIRECT',
+      sub: '全部直连',
     });
     if (core?.default_target && !opts.some(o => o.value === core.default_target)) {
       opts.unshift({
@@ -185,7 +183,7 @@ export function SettingsPage({
       if (res.reload && !res.reload.reloaded && res.reload.error) {
         toast(`参数已保存，但热重载失败：${res.reload.error}`);
       } else if (res.reload?.reason === 'auto_reload_disabled') {
-        toast('参数已保存（自动热重载已关闭，请手动重载）');
+        toast('参数已保存（自动热重载已关闭）');
       } else if (res.reload?.reason === 'mihomo_offline') {
         toast('参数已保存（内核当前离线，待上线后生效）');
       } else {
@@ -244,28 +242,11 @@ export function SettingsPage({
         title="SETTINGS // 系统设置"
         desc="统一管理内核分流参数、外部展示地址、测速探测与 NTFY 异常巡检告警。"
         actions={
-          <>
-            {proc?.managed && (
-              <Button variant="outline" onClick={() => void handleRestartCore()}>
-                ↻ 重启 MIHOMO 内核
-              </Button>
-            )}
-            <Button
-              variant="danger"
-              onClick={async () => {
-                if (
-                  await confirm({
-                    title: '退出当前登录',
-                    message: '退出后需重新输入账号密码才能继续使用。',
-                    confirmLabel: '确认退出',
-                  })
-                )
-                  onLogout();
-              }}
-            >
-              退出当前登录
+          proc?.managed ? (
+            <Button variant="outline" onClick={() => void handleRestartCore()}>
+              ↻ 重启 MIHOMO 内核
             </Button>
-          </>
+          ) : undefined
         }
       />
 
@@ -311,8 +292,8 @@ export function SettingsPage({
           <Panel
             idx="01"
             title="RUNTIME // 内核运行参数"
-            tag={settingsDirty ? 'UNSAVED' : proc?.running ? `PID ${proc.pid}` : 'CONFIG'}
-            tagTone={settingsDirty ? 'warn' : proc?.running ? 'ok' : ''}
+            tag={settingsDirty ? 'UNSAVED' : mihomoOnline ? (proc?.pid ? `PID ${proc.pid}` : 'ONLINE') : 'OFFLINE'}
+            tagTone={settingsDirty ? 'warn' : mihomoOnline ? 'ok' : ''}
           >
             <div className="flex flex-col gap-4">
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
@@ -446,16 +427,16 @@ export function SettingsPage({
                 }
               />
 
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <Field
                   label="内网直连地址"
-                  optional
                   value={ui.ntfy_host}
                   onChange={e => setUi({ ...ui, ntfy_host: e.target.value })}
                   hint="同网络环境下优先使用的推送服务地址。"
                 />
                 <Field
                   label="公网备用地址"
+                  optional
                   value={ui.ntfy_base}
                   onChange={e => setUi({ ...ui, ntfy_base: e.target.value })}
                   hint="内网不可达时使用的外部回退地址。"
@@ -491,21 +472,21 @@ export function SettingsPage({
               </div>
 
               <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">
+                  {settingsDirty ? '存在未保存的参数修改。' : '当前运行参数与告警配置已同步。'}
+                </span>
+                <div className="flex items-center gap-2 flex-wrap">
                   <Button
                     variant="outline"
                     onClick={() => void handleTestNtfy()}
                     disabled={testingNtfy || !ui.ntfy_topic.trim()}
                   >
-                    {testingNtfy ? '发送中...' : '✦ 发送测试通知'}
+                    {testingNtfy ? '发送中...' : '发送测试通知'}
                   </Button>
-                  <span className="ef-mono text-[11px] text-[var(--text-3)]">
-                    {settingsDirty ? '存在未保存的参数修改。' : '当前运行参数与告警配置已同步。'}
-                  </span>
+                  <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
+                    {savingSettings ? '保存中...' : 'APPLY // 保存'}
+                  </Button>
                 </div>
-                <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
-                  {savingSettings ? '保存中...' : settingsDirty ? '保存全部设置并应用 · 有改动' : '保存全部设置并应用'}
-                </Button>
               </div>
             </div>
           </Panel>

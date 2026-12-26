@@ -536,18 +536,12 @@ class MihomoSupervisor:
     def get_connections(self) -> dict[str, Any]:
         return self.api_request("GET", "/connections", timeout=5.0)
 
-    def close_all_connections(self) -> Any:
-        return self.api_request("DELETE", "/connections", timeout=5.0)
-
     def close_connection(self, conn_id: str) -> Any:
         enc = urllib.parse.quote(conn_id, safe="")
         return self.api_request("DELETE", f"/connections/{enc}", timeout=5.0)
 
     def get_rules(self) -> dict[str, Any]:
         return self.api_request("GET", "/rules", timeout=5.0)
-
-    def patch_runtime_config(self, patch: dict[str, Any]) -> Any:
-        return self.api_request("PATCH", "/configs", patch, timeout=5.0)
 
     def reload_config(
         self,

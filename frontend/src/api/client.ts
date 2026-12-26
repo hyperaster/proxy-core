@@ -1,7 +1,6 @@
 import type {
   AuthMeResponse,
   CoreSettings,
-  CustomRuleItem,
   ListenerItem,
   LogLine,
   OverviewResponse,
@@ -140,31 +139,9 @@ export const proxyApi = {
     req<{ ok: boolean }>(`/api/providers/${encodeURIComponent(name)}/healthcheck`, { method: 'POST' }),
 
   traffic: () => req<TrafficResponse>('/api/traffic'),
-  closeAllConnections: () => req<{ ok: boolean }>('/api/connections', { method: 'DELETE' }),
   closeConnection: (id: string) => req<{ ok: boolean }>(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   logs: (limit = 200) => req<{ logs: LogLine[] }>(`/api/logs?limit=${limit}`),
   clearLogs: () => req<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
-  setLogLevel: (log_level: string) =>
-    req<{ ok: boolean; log_level: string; patched_live: boolean }>('/api/runtime/log-level', {
-      method: 'POST',
-      body: JSON.stringify({ log_level }),
-    }),
-
-  listRules: () => req<{ rules: CustomRuleItem[]; targets: string[] }>('/api/rules'),
-  addRule: (rule: Partial<CustomRuleItem> & { prepend?: boolean }) =>
-    req<{ rules: CustomRuleItem[]; reload: ReloadResult }>('/api/rules', {
-      method: 'POST',
-      body: JSON.stringify(rule),
-    }),
-  saveRules: (rules: CustomRuleItem[]) =>
-    req<{ rules: CustomRuleItem[]; reload: ReloadResult }>('/api/rules', {
-      method: 'PUT',
-      body: JSON.stringify({ rules }),
-    }),
-  deleteRule: (index: number) =>
-    req<{ rules: CustomRuleItem[]; reload: ReloadResult }>(`/api/rules/${index}`, {
-      method: 'DELETE',
-    }),
 
   getSettings: () =>
     req<{
@@ -191,6 +168,5 @@ export const proxyApi = {
       method: 'PUT',
       body: JSON.stringify({ raw }),
     }),
-  reloadCore: () => req<{ reloaded: boolean }>('/api/core/reload', { method: 'POST' }),
   restartCore: () => req<{ restarting: boolean }>('/api/core/restart', { method: 'POST' }),
 };

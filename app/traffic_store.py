@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Incremental daily/monthly traffic counter persistence + 60-point speed ring buffer."""
+"""Incremental daily/monthly traffic counter persistence."""
 from __future__ import annotations
 
-import collections
 import datetime
 import json
 import os
@@ -18,7 +17,6 @@ class TrafficStore:
         self.stats_path = os.path.join(self.hub_dir, "traffic_stats.json")
         self.flush_interval_sec = max(5.0, float(flush_interval_sec))
         self._lock = threading.Lock()
-        self._history: collections.deque[dict[str, int]] = collections.deque(maxlen=60)
         self._daily: dict[str, dict[str, int]] = {}
         self._dirty = False
         self._last_flush = time.time()
@@ -54,7 +52,6 @@ class TrafficStore:
         today = datetime.datetime.now().strftime("%Y-%m-%d")
         should_flush = False
         with self._lock:
-            self._history.append({"t": int(now), "up": up_v, "down": down_v})
             if up_v > 0 or down_v > 0:
                 rec = self._daily.get(today)
                 if rec is None:
@@ -86,10 +83,6 @@ class TrafficStore:
         except Exception:
             with self._lock:
                 self._dirty = True
-
-    def get_history(self) -> list[dict[str, int]]:
-        with self._lock:
-            return list(self._history)
 
     def get_summary(self) -> dict[str, Any]:
         now_dt = datetime.datetime.now()

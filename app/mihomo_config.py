@@ -13,10 +13,9 @@ from urllib.parse import urlsplit
 import yaml
 
 ALLOWED_GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
-ALLOWED_LISTENER_TYPES = ("socks", "http", "mixed")
+ALLOWED_LISTENER_TYPES = ("mixed", "socks", "http")
 ALLOWED_MODES = ("rule", "global", "direct")
 ALLOWED_LOG_LEVELS = ("debug", "info", "warning", "error", "silent")
-ALLOWED_RULE_TYPES = ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "SRC-IP-CIDR")
 BUILTIN_PROXIES = ("DIRECT", "REJECT")
 KNOWN_BUILTIN_PROXIES = frozenset({"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"})
 EXACT_FILTER_RE = re.compile(r"^\^\(\?:(.+)\)\$$")
@@ -774,7 +773,7 @@ class MihomoConfigManager:
             resolved_proxy = _listener_group_name(item, cfg)
             rec: dict[str, Any] = {
                 "name": str(item.get("name") or ""),
-                "type": str(item.get("type") or "socks"),
+                "type": str(item.get("type") or "mixed"),
                 "port": int(item.get("port") or 0),
                 "listen": str(item.get("listen") or "0.0.0.0"),
                 "proxy": resolved_proxy,
@@ -1037,7 +1036,7 @@ class MihomoConfigManager:
                 for idx, li in enumerate(payload["listeners"]):
                     if not isinstance(li, dict):
                         continue
-                    ltype = str(li.get("type") or "socks").strip().lower()
+                    ltype = str(li.get("type") or "mixed").strip().lower()
                     if ltype not in ALLOWED_LISTENER_TYPES:
                         raise ValueError(f"不支持的入站协议：{ltype}")
                     port = int(li.get("port") or 0)
@@ -1177,7 +1176,7 @@ class MihomoConfigManager:
 
     def save_listener(self, payload: dict[str, Any], original_port: Optional[int] = None) -> dict[str, Any]:
         with self._lock:
-            ltype = str(payload.get("type") or "socks").strip().lower()
+            ltype = str(payload.get("type") or "mixed").strip().lower()
             if ltype not in ALLOWED_LISTENER_TYPES:
                 raise ValueError(f"不支持的入站协议：{ltype}")
             port = int(payload.get("port") or 0)
@@ -1271,115 +1270,3 @@ class MihomoConfigManager:
                 if not cfg["sub-rules"]:
                     cfg.pop("sub-rules", None)
             self.save_dict(cfg)
-
-    # ==================== Structured Custom Routing Rules ====================
-
-    @staticmethod
-    def _parse_custom_rule_str(raw: str) -> dict[str, Any]:
-        parts = [p.strip() for p in raw.split(",")]
-        rtype = parts[0].upper() if parts else ""
-        if rtype in ALLOWED_RULE_TYPES and len(parts) >= 3:
-            no_res = any(p.lower() == "no-resolve" for p in parts[3:])
-            return {
-                "type": rtype,
-                "value": parts[1],
-                "target": parts[2],
-                "no_resolve": no_res,
-                "raw": raw,
-                "editable": True,
-            }
-        return {
-            "type": rtype or "RAW",
-            "value": parts[1] if len(parts) > 1 else raw,
-            "target": parts[2] if len(parts) > 2 else "",
-            "no_resolve": False,
-            "raw": raw,
-            "editable": False,
-        }
-
-    def list_custom_rules(self) -> list[dict[str, Any]]:
-        cfg = self.load()
-        existing = [r for r in (cfg.get("rules") or []) if isinstance(r, str)]
-        out: list[dict[str, Any]] = []
-        for r in existing:
-            if _is_lan_direct_rule(r) or _is_cn_direct_rule(r) or _is_match_rule(r):
-                continue
-            item = self._parse_custom_rule_str(r)
-            item["index"] = len(out)
-            out.append(item)
-        return out
-
-    def _build_rule_string(self, item: dict[str, Any], valid_targets: set[str]) -> str:
-        if item.get("editable") is False and item.get("raw"):
-            raw = str(item["raw"]).strip()
-            if not raw or "\n" in raw or "\r" in raw:
-                raise ValueError("自定义规则格式无效")
-            return raw
-        rtype = str(item.get("type") or "").strip().upper()
-        if rtype not in ALLOWED_RULE_TYPES:
-            raise ValueError(f"不支持的规则类型：{rtype}（支持 {', '.join(ALLOWED_RULE_TYPES)}）")
-        value = str(item.get("value") or "").strip()
-        if not value or "," in value or "\n" in value or "\r" in value:
-            raise ValueError("规则匹配值不能为空，且不可包含逗号或换行符")
-        target = str(item.get("target") or "").strip()
-        if target not in valid_targets:
-            raise ValueError(f"规则目标策略「{target}」不存在")
-        no_resolve = bool(item.get("no_resolve", False))
-        if rtype in ("IP-CIDR", "SRC-IP-CIDR") and no_resolve:
-            return f"{rtype},{value},{target},no-resolve"
-        return f"{rtype},{value},{target}"
-
-    def _valid_rule_targets(self, cfg: dict[str, Any]) -> set[str]:
-        targets = set(BUILTIN_PROXIES)
-        for g in cfg.get("proxy-groups") or []:
-            if isinstance(g, dict) and g.get("name"):
-                targets.add(str(g["name"]))
-        return targets
-
-    def save_custom_rules(self, rules_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        with self._lock:
-            cfg = self.load()
-            valid_targets = self._valid_rule_targets(cfg)
-            compiled: list[str] = []
-            for item in rules_in:
-                if not isinstance(item, dict):
-                    continue
-                compiled.append(self._build_rule_string(item, valid_targets))
-
-            existing = [r for r in (cfg.get("rules") or []) if isinstance(r, str)]
-            lan_rules = [r for r in existing if _is_lan_direct_rule(r)][:1] or ["GEOIP,LAN,DIRECT,no-resolve"]
-            has_cn = any(_is_cn_direct_rule(r) for r in existing)
-            groups = cfg.get("proxy-groups") or []
-            first_group = next(
-                (str(g["name"]) for g in groups if isinstance(g, dict) and g.get("name")),
-                "DIRECT",
-            )
-            match_target = _extract_match_target(existing) or first_group
-
-            new_rules = list(lan_rules) + compiled
-            if has_cn:
-                new_rules.append("GEOIP,CN,DIRECT")
-            new_rules.append(f"MATCH,{match_target}")
-
-            cfg["rules"] = new_rules
-            self.save_dict(cfg)
-            return self.list_custom_rules()
-
-    def add_custom_rule(self, rule_in: dict[str, Any], prepend: bool = True) -> list[dict[str, Any]]:
-        with self._lock:
-            cfg = self.load()
-            valid_targets = self._valid_rule_targets(cfg)
-            raw_new = self._build_rule_string(rule_in, valid_targets)
-            cur = self.list_custom_rules()
-            kept = [r for r in cur if r["raw"].lower() != raw_new.lower()]
-            new_item = self._parse_custom_rule_str(raw_new)
-            merged = ([new_item] + kept) if prepend else (kept + [new_item])
-            return self.save_custom_rules(merged)
-
-    def delete_custom_rule(self, index: int) -> list[dict[str, Any]]:
-        with self._lock:
-            cur = self.list_custom_rules()
-            if index < 0 or index >= len(cur):
-                raise ValueError("指定的自定义规则不存在")
-            cur.pop(index)
-            return self.save_custom_rules(cur)

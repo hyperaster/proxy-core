@@ -13,11 +13,11 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from app import ntfy
 from app.auth import AuthService, hash_password, verify_password
-from app.mihomo_config import ALLOWED_LOG_LEVELS, BUILTIN_PROXIES, MihomoConfigManager
+from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.2.7"
+APP_VERSION = "0.2.9"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -499,7 +499,6 @@ def create_server(
                         "providers": providers,
                         "nodes": nodes,
                         "builtin_proxies": list(BUILTIN_PROXIES),
-                        "custom_rules": cfg_mgr.list_custom_rules(),
                     })
                     return
 
@@ -677,47 +676,7 @@ def create_server(
                         self._send_json(200, {"ok": True, "provider": parts[0]})
                         return
 
-                # 5b. Custom Routing Rules CRUD
-                if path == "/api/rules":
-                    if method == "GET":
-                        targets = list(BUILTIN_PROXIES) + [g["name"] for g in cfg_mgr.list_groups()]
-                        self._send_json(200, {"rules": cfg_mgr.list_custom_rules(), "targets": targets})
-                        return
-                    if method == "POST":
-                        body = self._read_json()
-                        prepend = bool(body.get("prepend", True))
-                        with reload_lock:
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                saved_rules = cfg_mgr.add_custom_rule(body, prepend=prepend)
-                            reload_res = self._try_reload(prev_raw=prev_raw)
-                        self._send_json(200, {"rules": saved_rules, "reload": reload_res})
-                        return
-                    if method == "PUT":
-                        body = self._read_json()
-                        rules_in = body.get("rules")
-                        if not isinstance(rules_in, list):
-                            raise ValueError("rules 必须是列表")
-                        with reload_lock:
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                saved_rules = cfg_mgr.save_custom_rules(rules_in)
-                            reload_res = self._try_reload(prev_raw=prev_raw)
-                        self._send_json(200, {"rules": saved_rules, "reload": reload_res})
-                        return
-
-                if path.startswith("/api/rules/") and method == "DELETE":
-                    idx_str = path[len("/api/rules/") :].strip("/")
-                    idx = int(idx_str)
-                    with reload_lock:
-                        with cfg_mgr._lock:
-                            prev_raw = cfg_mgr.read_raw()
-                            saved_rules = cfg_mgr.delete_custom_rule(idx)
-                        reload_res = self._try_reload(prev_raw=prev_raw)
-                    self._send_json(200, {"rules": saved_rules, "reload": reload_res})
-                    return
-
-                # 6. Traffic / Connections / Logs / Runtime Log-Level
+                # 6. Traffic / Connections / Logs
                 if path == "/api/traffic" and method == "GET":
                     snap = supervisor.get_traffic_snapshot()
                     mem = supervisor.get_memory_snapshot()
@@ -734,29 +693,7 @@ def create_server(
                         "connections": conns.get("connections") or [],
                         "memory": mem,
                         "stats": traffic_store.get_summary() if traffic_store is not None else None,
-                        "history": traffic_store.get_history() if traffic_store is not None else [],
-                        "log_level": cfg_mgr.get_core_settings().get("log_level", "info"),
                     })
-                    return
-
-                if path == "/api/runtime/log-level" and method == "POST":
-                    body = self._read_json()
-                    lv = str(body.get("log_level") or "").strip().lower()
-                    if lv not in ALLOWED_LOG_LEVELS:
-                        raise ValueError(f"无效的日志级别：{lv}")
-                    patched_live = False
-                    try:
-                        supervisor.patch_runtime_config({"log-level": lv})
-                        patched_live = True
-                    except MihomoError:
-                        pass
-                    cfg_mgr.update_core_settings({"log_level": lv})
-                    self._send_json(200, {"ok": True, "log_level": lv, "patched_live": patched_live})
-                    return
-
-                if path == "/api/connections" and method == "DELETE":
-                    supervisor.close_all_connections()
-                    self._send_json(200, {"ok": True})
                     return
 
                 if path.startswith("/api/connections/") and method == "DELETE":

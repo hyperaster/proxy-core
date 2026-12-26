@@ -68,7 +68,8 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
 
         <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
           <Field
-            label={mode === 'setup' ? 'ADMIN // 管理员账号' : 'USERNAME // 账号'}
+            label={mode === 'setup' ? '管理员账号' : '登录账号'}
+            allowAutofill
             value={username}
             onChange={e => setUsername(e.target.value)}
             autoComplete="username"
@@ -77,7 +78,8 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
             autoFocus
           />
           <Field
-            label={mode === 'setup' ? 'PASSWORD // 管理员密码' : 'PASSWORD // 密码'}
+            label={mode === 'setup' ? '管理员密码' : '登录密码'}
+            allowAutofill
             passwordToggle
             value={password}
             onChange={e => setPassword(e.target.value)}
@@ -88,7 +90,8 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
           />
           {mode === 'setup' && (
             <Field
-              label="CONFIRM // 确认密码"
+              label="确认密码"
+              allowAutofill
               passwordToggle
               value={password2}
               onChange={e => setPassword2(e.target.value)}

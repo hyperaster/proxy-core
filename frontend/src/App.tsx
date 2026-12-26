@@ -199,7 +199,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.2.8"
+      brandVersion="V0.2.9"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -253,8 +253,6 @@ function ProxyHubWorkspace({
         <TrafficPage
           active={activeTab === 'traffic'}
           mihomoOnline={Boolean(overview?.mihomo_online)}
-          groupNames={(overview?.groups || []).map(g => g.name)}
-          onRuleAdded={loadOverview}
         />
       )}
 
@@ -262,7 +260,6 @@ function ProxyHubWorkspace({
         <SettingsPage
           groupNames={(overview?.groups || []).map(g => g.name)}
           onRefreshOverview={loadOverview}
-          onLogout={onLogout}
           onDirtyChange={setSettingsHasUnsaved}
         />
       )}

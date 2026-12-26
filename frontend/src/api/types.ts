@@ -47,23 +47,6 @@ export interface UiSettings {
   traffic_alert_pct: number;
 }
 
-export type CustomRuleType =
-  | 'DOMAIN'
-  | 'DOMAIN-SUFFIX'
-  | 'DOMAIN-KEYWORD'
-  | 'IP-CIDR'
-  | 'SRC-IP-CIDR';
-
-export interface CustomRuleItem {
-  index?: number;
-  type: CustomRuleType | string;
-  value: string;
-  target: string;
-  no_resolve: boolean;
-  raw: string;
-  editable: boolean;
-}
-
 export interface ListenerAuthUser {
   username: string;
   password: string;
@@ -148,7 +131,6 @@ export interface OverviewResponse {
   providers: ProviderItem[];
   nodes: NodeItem[];
   builtin_proxies: string[];
-  custom_rules?: CustomRuleItem[];
 }
 
 export interface ConnectionMetadata {
@@ -178,12 +160,6 @@ export interface TrafficMemory {
   oslimit: number;
 }
 
-export interface TrafficHistoryPoint {
-  t: number;
-  up: number;
-  down: number;
-}
-
 export interface TrafficDailyStats {
   today: string;
   today_up: number;
@@ -202,8 +178,6 @@ export interface TrafficResponse {
   connections: ConnectionItem[];
   memory?: TrafficMemory;
   stats?: TrafficDailyStats | null;
-  history?: TrafficHistoryPoint[];
-  log_level?: string;
 }
 
 export interface LogLine {

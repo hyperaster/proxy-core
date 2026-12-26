@@ -44,7 +44,7 @@ function fmtExpire(expireSec?: number): { label: string; tone: 'ok' | 'warn' | '
 
 function reloadNotice(reload: ReloadResult | undefined, fallback: string): string {
   if (!reload || reload.reloaded) return fallback;
-  if (reload.reason === 'auto_reload_disabled') return `${fallback}（自动热重载已关闭，请手动重载）`;
+  if (reload.reason === 'auto_reload_disabled') return `${fallback}（自动热重载已关闭）`;
   if (reload.reason === 'mihomo_offline') return `${fallback}（内核离线，待内核恢复后生效）`;
   if (reload.error) return `${fallback}，但热重载失败：${reload.error}`;
   return fallback;
@@ -65,7 +65,6 @@ export function ProvidersPage({
   const [regionFilter, setRegionFilter] = useState('ALL');
   const [picked, setPicked] = useState<string[]>([]);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
-  const [batchOp, setBatchOp] = useState<string | null>(null);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [localNodeDelays, setLocalNodeDelays] = useState<Record<string, number>>({});
 
@@ -199,63 +198,6 @@ export function ProvidersPage({
     }
   };
 
-  const handleBatchRefreshAll = async () => {
-    if (providers.length === 0 || batchOp) return;
-    let okCnt = 0;
-    let failCnt = 0;
-    try {
-      for (let i = 0; i < providers.length; i += 1) {
-        const p = providers[i];
-        setBatchOp(`更新 ${i + 1}/${providers.length}`);
-        setBusyProvider(p.name);
-        try {
-          await proxyApi.refreshProvider(p.name);
-          okCnt += 1;
-        } catch {
-          failCnt += 1;
-        }
-      }
-      await onRefresh();
-      toast(
-        failCnt > 0
-          ? `全部订阅更新完成：成功 ${okCnt}，失败 ${failCnt}`
-          : `全部 ${okCnt} 个订阅源已更新`,
-      );
-    } finally {
-      setBusyProvider(null);
-      setBatchOp(null);
-    }
-  };
-
-  const handleBatchHealthcheckAll = async () => {
-    if (providers.length === 0 || batchOp) return;
-    let okCnt = 0;
-    let failCnt = 0;
-    try {
-      for (let i = 0; i < providers.length; i += 1) {
-        const p = providers[i];
-        setBatchOp(`测速 ${i + 1}/${providers.length}`);
-        setBusyProvider(p.name);
-        try {
-          await proxyApi.healthcheckProvider(p.name);
-          okCnt += 1;
-        } catch {
-          failCnt += 1;
-        }
-      }
-      setLocalNodeDelays({});
-      await onRefresh();
-      toast(
-        failCnt > 0
-          ? `全部订阅测速完成：成功 ${okCnt}，失败 ${failCnt}`
-          : `全部 ${okCnt} 个订阅源测速完成`,
-      );
-    } finally {
-      setBusyProvider(null);
-      setBatchOp(null);
-    }
-  };
-
   const handleTestSingleNode = async (name: string) => {
     setTestingNode(name);
     try {
@@ -299,30 +241,9 @@ export function ProvidersPage({
         desc="管理远程代理订阅源并观测流量配额与到期时间；支持按地区筛选并一键全选节点建组。"
         actions={
           <>
-            <Button variant="accent" onClick={openCreate}>
-              + 添加订阅源
-            </Button>
-            {providers.length > 0 && (
-              <>
-                <Button
-                  variant="outline"
-                  onClick={() => void handleBatchRefreshAll()}
-                  disabled={Boolean(batchOp) || !mihomoOnline}
-                >
-                  {batchOp?.startsWith('更新') ? batchOp : '↻ 全部更新'}
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => void handleBatchHealthcheckAll()}
-                  disabled={Boolean(batchOp) || !mihomoOnline}
-                >
-                  {batchOp?.startsWith('测速') ? batchOp : '▶ 全部测速'}
-                </Button>
-              </>
-            )}
             {picked.length > 0 && (
               <Button
-                variant="accent"
+                variant="outline"
                 onClick={() => {
                   onCreateGroupFromNodes(picked);
                   setPicked([]);
@@ -331,6 +252,9 @@ export function ProvidersPage({
                 用已选 {picked.length} 个节点建组
               </Button>
             )}
+            <Button variant="accent" onClick={openCreate}>
+              + 添加订阅源
+            </Button>
           </>
         }
       />
@@ -420,14 +344,14 @@ export function ProvidersPage({
                         <Button
                           size="sm"
                           onClick={() => void handleRefreshProvider(p.name)}
-                          disabled={busyProvider === p.name || Boolean(batchOp) || !mihomoOnline}
+                          disabled={busyProvider === p.name || !mihomoOnline}
                         >
                           {busyProvider === p.name ? '处理中...' : '↻ 更新订阅'}
                         </Button>
                         <Button
                           size="sm"
                           onClick={() => void handleHealthcheck(p.name)}
-                          disabled={busyProvider === p.name || Boolean(batchOp) || !mihomoOnline}
+                          disabled={busyProvider === p.name || !mihomoOnline}
                         >
                           ▶ 全量测速
                         </Button>
@@ -476,7 +400,12 @@ export function ProvidersPage({
           )}
         </Panel>
 
-        <Panel idx="02" title="NODE POOL // 节点池与快速建组" tag={`${filteredNodes.length} NODES`}>
+        <Panel
+          idx="02"
+          title="NODE POOL // 节点池与快速建组"
+          tag={`${filteredNodes.length} NODES`}
+          tagTone={filteredNodes.length > 0 ? 'ok' : ''}
+        >
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
@@ -643,31 +572,32 @@ export function ProvidersPage({
               取消
             </Button>
             <Button variant="accent" onClick={() => void handleSaveProvider()} disabled={saving}>
-              {saving ? '保存中...' : '保存并热重载'}
+              {saving ? '保存中...' : 'APPLY // 保存'}
             </Button>
           </div>
         }
       >
         <div className="flex flex-col gap-4">
           <Field
-            label="NAME // 订阅标识"
+            label="订阅标识"
             value={pName}
             onChange={e => setPName(e.target.value)}
             hint="不含空格的简短英文或数字标识，用于在策略组中引用。"
             required
           />
           <Field
-            label="SUBSCRIPTION URL // 订阅链接"
+            label="订阅链接"
             value={pUrl}
             onChange={e => setPUrl(e.target.value)}
             hint="完整的 HTTP 或 HTTPS 订阅地址。"
             required
           />
           <Field
-            label="INTERVAL // 自动更新间隔（秒）"
+            label="更新间隔"
             type="number"
             value={pInterval}
             onChange={e => setPInterval(e.target.value)}
+            hint="自动拉取订阅的间隔秒数，默认 3600 秒。"
           />
           <div className="p-3 border border-[var(--border)] bg-[var(--surface-2)] flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
@@ -676,12 +606,13 @@ export function ProvidersPage({
             </div>
             {hcEnable && (
               <div className="ef-anim-fade grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="CHECK URL // 探测地址" value={hcUrl} onChange={e => setHcUrl(e.target.value)} />
+                <Field label="探测地址" value={hcUrl} onChange={e => setHcUrl(e.target.value)} />
                 <Field
-                  label="CHECK INTERVAL // 探测间隔（秒）"
+                  label="探测间隔"
                   type="number"
                   value={hcInterval}
                   onChange={e => setHcInterval(e.target.value)}
+                  hint="单位为秒。"
                 />
               </div>
             )}
