@@ -323,7 +323,7 @@ export function GroupsPage({
     <section className="ef-anim-page w-full flex flex-col gap-5">
       <HeroBanner
         kicker="SECTOR 01 // MULTI-PORT ROUTING MATRIX"
-        title="GROUPS // 策略组与代理端口"
+        title="GROUPS // 策略与代理组"
         desc="从订阅节点中精确勾选或按规则编排策略组，管理自定义分流规则，并为每个群组绑定独立的 SOCKS5 与 HTTP 代理入口。"
         actions={
           <>

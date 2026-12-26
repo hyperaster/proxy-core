@@ -291,7 +291,7 @@ export function TrafficPage({ active, mihomoOnline, groupNames = [], onRuleAdded
     <section className="ef-anim-page w-full flex flex-col gap-5">
       <HeroBanner
         kicker="SECTOR 03 // LIVE TELEMETRY & LOGS"
-        title="TRAFFIC // 连接与流量监控"
+        title="TRAFFIC // 流量监控台"
         desc="实时观测 MIHOMO 上下行速率曲线、日/月累计流量、内存占用、活跃会话命中规则与内核运行日志。"
         actions={
           <>

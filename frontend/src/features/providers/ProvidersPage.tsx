@@ -295,7 +295,7 @@ export function ProvidersPage({
     <section className="ef-anim-page w-full">
       <HeroBanner
         kicker="SECTOR 02 // SUBSCRIPTION & NODE POOL"
-        title="PROVIDERS // 订阅与节点池"
+        title="PROVIDERS // 节点订阅池"
         desc="管理远程代理订阅源并观测流量配额与到期时间；支持按地区筛选并一键全选节点建组。"
         actions={
           <>

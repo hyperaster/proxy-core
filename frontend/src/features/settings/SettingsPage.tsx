@@ -241,8 +241,8 @@ export function SettingsPage({
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="SECTOR 04 // SYSTEM & CORE CONTROL"
-        title="SYSTEM // 核心与系统设置"
-        desc="调整 MIHOMO 全局网络与分流规则参数、配置复制代理地址的主机名、测速选项与 NTFY 异常告警。"
+        title="SETTINGS // 系统设置"
+        desc="统一管理内核分流参数、外部展示地址、测速探测与 NTFY 异常巡检告警。"
         actions={
           <>
             {proc?.managed && (
@@ -310,15 +310,15 @@ export function SettingsPage({
         <>
           <Panel
             idx="01"
-            title="RUNTIME & UI // 运行参数与偏好"
+            title="RUNTIME // 内核运行参数"
             tag={settingsDirty ? 'UNSAVED' : proc?.running ? `PID ${proc.pid}` : 'CONFIG'}
             tagTone={settingsDirty ? 'warn' : proc?.running ? 'ok' : ''}
           >
             <div className="flex flex-col gap-4">
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
                 <PrefRow
-                  title="运行模式"
-                  desc="控制默认流量分流策略。"
+                  title="流量分流模式"
+                  desc="控制内核默认的全局流量路由策略。"
                   control={
                     <OptionGroup
                       value={core.mode}
@@ -333,8 +333,8 @@ export function SettingsPage({
                 />
 
                 <PrefRow
-                  title="中国大陆地址直连"
-                  desc="开启后通过全局混合端口访问中国大陆 IP 时自动直连，关闭则全部流量走下方默认出口。"
+                  title="大陆地址直连"
+                  desc="开启后混合端口访问中国大陆地址自动直连，关闭则全部走默认出口。"
                   control={
                     <Switch
                       checked={Boolean(core.cn_direct)}
@@ -351,7 +351,7 @@ export function SettingsPage({
 
                 <PrefRow
                   title="全局默认出口"
-                  desc="控制全局混合端口（MIXED PORT）的 MATCH 兜底分流目标。"
+                  desc="指定混合端口未命中分流规则时的默认出口策略组。"
                   control={
                     <div className="w-full sm:w-[220px]">
                       <Dropdown
@@ -364,48 +364,28 @@ export function SettingsPage({
                 />
 
                 <PrefRow
-                  title="允许局域网接入"
-                  desc={
-                    <>
-                      <div>开启：允许局域网其他设备连接代理端口。</div>
-                      <div>关闭：仅限本机回环地址访问。</div>
-                    </>
-                  }
+                  title="局域网接入"
+                  desc="允许局域网内其他终端接入本机代理端口，关闭则仅限本机访问。"
                   control={<Switch checked={core.allow_lan} onCheckedChange={v => setCore({ ...core, allow_lan: v })} />}
                 />
 
                 <PrefRow
-                  title="配置变更后自动热重载"
-                  desc={
-                    <>
-                      <div>开启：保存策略组或入站端口后自动通知 MIHOMO 即时生效。</div>
-                      <div>关闭：仅写入 CONFIG.YAML，需手动触发重载。</div>
-                    </>
-                  }
+                  title="变更自动重载"
+                  desc="保存配置后自动触发内核热重载，关闭则仅写入配置文件。"
                   control={<Switch checked={ui.auto_reload} onCheckedChange={v => setUi({ ...ui, auto_reload: v })} />}
                 />
 
                 <PrefRow
-                  title="统一延迟测试（UNIFIED DELAY）"
-                  desc={
-                    <>
-                      <div>开启：采用握手去抖后的真实延迟数据。</div>
-                      <div>关闭：使用传统单次连接耗时。</div>
-                    </>
-                  }
+                  title="统一延迟测试"
+                  desc="启用握手去抖后的真实延迟测算，关闭则采用单次建连耗时。"
                   control={
                     <Switch checked={core.unified_delay} onCheckedChange={v => setCore({ ...core, unified_delay: v })} />
                   }
                 />
 
                 <PrefRow
-                  title="TCP 并发连接"
-                  desc={
-                    <>
-                      <div>开启：向所有解析 IP 并发建连并择优使用。</div>
-                      <div>关闭：按顺序单路尝试连接。</div>
-                    </>
-                  }
+                  title="并发连接建连"
+                  desc="向目标域名的全部解析地址并发建连并择优通信。"
                   control={
                     <Switch
                       checked={core.tcp_concurrent}
@@ -417,28 +397,31 @@ export function SettingsPage({
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
                 <Field
-                  label="MIXED PORT // 默认混合端口"
+                  label="默认混合端口"
                   type="number"
                   value={mixedPortDraft}
                   onChange={e => setMixedPortDraft(e.target.value)}
+                  hint="HTTP 与 SOCKS5 统一代理入口端口。"
                 />
                 <Field
-                  label="DISPLAY HOST // 复制代理地址的主机名"
+                  label="外部展示主机"
+                  optional
                   value={ui.display_host}
                   onChange={e => setUi({ ...ui, display_host: e.target.value })}
-                  hint="留空时自动使用当前浏览器访问的主机名或局域网地址。"
+                  hint="复制代理地址时使用的主机名，留空自动跟随当前访问地址。"
                 />
                 <Field
-                  label="TEST URL // 测速探测地址"
+                  label="测速探测地址"
                   value={ui.test_url}
                   onChange={e => setUi({ ...ui, test_url: e.target.value })}
+                  hint="节点延迟检测使用的目标探测接口。"
                 />
                 <Field
-                  label="INTERVAL // 测速间隔（秒）"
+                  label="自动测速周期"
                   type="number"
                   value={testIntervalDraft}
                   onChange={e => setTestIntervalDraft(e.target.value)}
-                  hint="保存后自动同步至全部自动测速、故障转移与负载均衡策略组。"
+                  hint="单位为秒，保存后同步至全部自动测速与容灾策略组。"
                 />
               </div>
             </div>
@@ -447,14 +430,14 @@ export function SettingsPage({
           {/* X1: NTFY Alerting & Subscription Patrol */}
           <Panel
             idx="02"
-            title="NTFY ALERTS // 推送告警与订阅巡检"
+            title="NTFY // 通知推送设置"
             tag={ui.ntfy_enabled ? 'ENABLED' : 'DISABLED'}
             tagTone={ui.ntfy_enabled ? 'ok' : ''}
           >
             <div className="flex flex-col gap-4">
               <PrefRow
-                title="启用 NTFY 异常告警与巡检通知"
-                desc="在 MIHOMO 内核意外崩溃、订阅节点为空、订阅即将到期或已用流量超阈值时自动推送提醒。"
+                title="启用异常告警"
+                desc="内核异常、空节点、订阅临期或流量超阈值时自动推送告警卡片。"
                 control={
                   <Switch
                     checked={Boolean(ui.ntfy_enabled)}
@@ -465,43 +448,45 @@ export function SettingsPage({
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 <Field
-                  label="NTFY HOST // 内网优先地址"
+                  label="内网直连地址"
+                  optional
                   value={ui.ntfy_host}
                   onChange={e => setUi({ ...ui, ntfy_host: e.target.value })}
-                  hint="选填，优先尝试推送，失败时自动回退至下方公网地址。"
+                  hint="同网络环境下优先使用的推送服务地址。"
                 />
                 <Field
-                  label="NTFY BASE // 公网备用地址"
+                  label="公网备用地址"
                   value={ui.ntfy_base}
                   onChange={e => setUi({ ...ui, ntfy_base: e.target.value })}
-                  hint="例如 https://ntfy.sh 或自建域名。"
+                  hint="内网不可达时使用的外部回退地址。"
                 />
                 <Field
-                  label="TOPIC // 推送主题"
+                  label="推送目标话题"
                   value={ui.ntfy_topic}
                   onChange={e => setUi({ ...ui, ntfy_topic: e.target.value })}
-                  hint="仅支持字母、数字及 ._ - /"
+                  hint="不含空格的订阅主题名称。"
                 />
                 <Field
-                  label="TOKEN // BEARER 访问令牌"
-                  type="password"
+                  label="访问鉴权令牌"
+                  optional
+                  passwordToggle
                   value={ui.ntfy_token}
                   onChange={e => setUi({ ...ui, ntfy_token: e.target.value })}
-                  hint="私有 NTFY 实例鉴权令牌（可选）。"
+                  hint="服务端启用访问控制时填写。"
                 />
                 <Field
-                  label="EXPIRY ALERT // 订阅到期预警（天）"
+                  label="到期预警天数"
                   type="number"
                   value={expiryDaysDraft}
                   onChange={e => setExpiryDaysDraft(e.target.value)}
-                  hint="剩余天数小于等于该值时每日推送一次。"
+                  hint="订阅剩余天数不高于该值时每日推送提醒。"
                 />
                 <Field
-                  label="TRAFFIC ALERT // 流量预警阈值（%）"
+                  label="流量预警阈值"
                   type="number"
                   value={trafficPctDraft}
                   onChange={e => setTrafficPctDraft(e.target.value)}
-                  hint="已用流量达到该百分比或 95% 时推送告警。"
+                  hint="单位为百分比，已用流量达到阈值时触发告警。"
                 />
               </div>
 
