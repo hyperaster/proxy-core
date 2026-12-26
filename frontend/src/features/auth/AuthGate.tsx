@@ -56,7 +56,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
             />
             <div className="min-w-0">
               <div className="ef-mono text-[10.5px] font-bold tracking-[0.12em] opacity-75">
-                {mode === 'setup' ? 'FIRST-BOOT // INITIALIZATION' : 'ACCESS GATE // AUTHENTICATION'}
+                {mode === 'setup' ? 'FIRST-BOOT // 终端初始化' : 'ACCESS GATE // 身份认证'}
               </div>
               <h1 className="mt-0.5 mb-0.5 text-[22px] font-extrabold tracking-[0.08em]">PROXY HUB</h1>
               <p className="m-0 text-[12px] opacity-78">

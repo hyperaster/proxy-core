@@ -12,6 +12,7 @@ import {
   KpiCard,
   OptionGroup,
   Panel,
+  SearchBar,
   useToast,
 } from '../../components/endfield';
 
@@ -136,7 +137,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
   const logFilterActive = logLevel !== 'ALL' || Boolean(logSearch.trim());
 
   return (
-    <section className="ef-anim-page w-full flex flex-col gap-5">
+    <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="SECTOR 03 // LIVE TELEMETRY & LOGS"
         title="TRAFFIC // 流量监控台"
@@ -154,82 +155,67 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="DOWNLINK // 实时下行"
           value={fmtSpeed(down)}
+          tone="default"
           sub={
             stats
               ? `今日 ${fmtSize(stats.today_down)} · 本月 ${fmtSize(stats.month_down)}`
-              : `会话累计 ${fmtSize(downTotal)}。`
+              : `会话累计 ${fmtSize(downTotal)}`
           }
         />
         <KpiCard
           label="UPLINK // 实时上行"
           value={fmtSpeed(up)}
-          accentGreen
+          tone="default"
           sub={
             stats
               ? `今日 ${fmtSize(stats.today_up)} · 本月 ${fmtSize(stats.month_up)}`
-              : `会话累计 ${fmtSize(upTotal)}。`
+              : `会话累计 ${fmtSize(upTotal)}`
           }
         />
         <KpiCard
           label="ACTIVE // 活跃连接"
           value={String(connections.length).padStart(2, '0')}
+          tone="default"
           sub={`本次启动总计 ↓${fmtSize(downTotal)} / ↑${fmtSize(upTotal)}`}
         />
         <KpiCard
           label="MEMORY // 内核内存"
           value={memory.inuse > 0 ? fmtSize(memory.inuse) : `${logs.length} LOGS`}
-          accentGreen
+          tone="default"
           sub={`日志缓冲 ${logs.length} 条 · 实时刷新中`}
         />
       </div>
 
-      <div className="flex flex-col gap-5">
-        <Panel
-          idx="01"
-          title="CONNECTIONS // 活跃连接列表"
-          tag={`${filteredConns.length} / ${connections.length}`}
-          tagTone={connections.length > 0 ? 'ok' : ''}
-        >
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2.5 flex-wrap">
-              <div className="flex items-center flex-1 min-w-[220px] max-w-[420px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
-                <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
-                  FILTER &gt;
-                </span>
-                <input
-                  type="text"
-                  className="flex-1 min-w-0 py-2 pr-2 border-0 bg-transparent text-[var(--text)] text-[13.5px] outline-none"
-                  value={connSearch}
-                  onChange={e => setConnSearch(e.target.value)}
-                  placeholder="按目标域名、IP、链路或命中规则筛选"
-                />
-                {connSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setConnSearch('')}
-                    aria-label="清空搜索"
-                    className="px-2.5 py-2 text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold cursor-pointer bg-transparent border-0 shrink-0"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
+      <Panel
+        idx="01"
+        title="CONNECTIONS // 活跃连接列表"
+        tag={`${filteredConns.length} / ${connections.length}`}
+        tagTone={connections.length > 0 ? 'ok' : ''}
+      >
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <SearchBar
+              value={connSearch}
+              onChange={setConnSearch}
+              placeholder="按目标域名、IP、链路或命中规则筛选"
+            />
 
-              <OptionGroup
-                value={connSort}
-                onChange={v => setConnSort(v as typeof connSort)}
-                options={[
-                  { value: 'total', label: '按总流量' },
-                  { value: 'down', label: '按下行' },
-                  { value: 'up', label: '按上行' },
-                  { value: 'recent', label: '按最新' },
-                ]}
-              />
-            </div>
+            <OptionGroup
+              size="md"
+              value={connSort}
+              onChange={v => setConnSort(v as typeof connSort)}
+              options={[
+                { value: 'total', label: '按总流量' },
+                { value: 'down', label: '按下行' },
+                { value: 'up', label: '按上行' },
+                { value: 'recent', label: '按最新' },
+              ]}
+            />
+          </div>
 
             {filteredConns.length === 0 ? (
               <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
@@ -299,39 +285,23 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
 
         <Panel idx="02" title="KERNEL LOGS // MIHOMO 运行日志" tag={`${filteredLogs.length} LINES`}>
           <div className="flex flex-col gap-3">
-            {/* Row 1: Shortened search box on the left + 清空日志 on the right */}
-            <div className="flex items-center justify-between gap-2.5 flex-wrap">
-              <div className="flex items-center flex-1 min-w-[220px] sm:max-w-[520px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
-                <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
-                  SEARCH &gt;
-                </span>
-                <input
-                  type="text"
-                  value={logSearch}
-                  onChange={e => setLogSearch(e.target.value)}
-                  placeholder="搜索日志关键词..."
-                  className="flex-1 min-w-0 py-1.5 pr-2 text-[13px] bg-transparent border-0 outline-none text-[var(--text)]"
-                />
-                {logSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setLogSearch('')}
-                    aria-label="清空搜索"
-                    className="px-2.5 py-1.5 text-[12px] font-bold text-[var(--text-3)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer shrink-0"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
+            {/* Row 1: SearchBar (flex-1) + 清空日志 (36px) */}
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <SearchBar
+                value={logSearch}
+                onChange={setLogSearch}
+                placeholder="搜索日志关键词..."
+              />
 
-              <Button size="sm" onClick={() => void handleClearLogs()}>
+              <Button size="md" onClick={() => void handleClearLogs()}>
                 清空日志
               </Button>
             </div>
 
-            {/* Row 2: Log-level filters left + 重置筛选 flush-right */}
+            {/* Row 2: Log-level filters left + 重置筛选 flush-right (32px) */}
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <OptionGroup
+                size="sm"
                 value={logLevel}
                 onChange={setLogLevel}
                 options={[
@@ -346,7 +316,7 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
               <Button
                 size="sm"
                 variant="outline"
-                className="ml-auto"
+                className="ml-auto !px-2.5"
                 disabled={!logFilterActive}
                 onClick={() => {
                   setLogLevel('ALL');
@@ -386,7 +356,6 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
             </div>
           </div>
         </Panel>
-      </div>
     </section>
   );
 }

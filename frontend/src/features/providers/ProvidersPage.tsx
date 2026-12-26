@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { NodeItem, ProviderItem, ReloadResult } from '../../api/types';
-import { Button, Field, HeroBanner, KpiCard, Modal, OptionGroup, Panel, Switch, useDialog, useToast } from '../../components/endfield';
+import { Button, Field, HeroBanner, KpiCard, Modal, OptionGroup, Panel, SearchBar, Switch, useDialog, useToast } from '../../components/endfield';
 
 interface ProvidersPageProps {
   providers: ProviderItem[];
@@ -234,7 +234,7 @@ export function ProvidersPage({
   };
 
   return (
-    <section className="ef-anim-page w-full">
+    <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="SECTOR 02 // SUBSCRIPTION & NODE POOL"
         title="PROVIDERS // 节点订阅池"
@@ -259,38 +259,39 @@ export function ProvidersPage({
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5 mb-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="PROVIDERS // 订阅源"
           value={String(providers.length).padStart(2, '0')}
-          sub="远程节点订阅。"
+          tone="default"
+          sub="远程节点订阅"
         />
         <KpiCard
           label="TOTAL NODES // 总节点"
           value={String(nodes.length).padStart(2, '0')}
-          accentGreen
-          sub="当前已加载全部节点。"
+          tone="default"
+          sub="当前已加载全部节点"
         />
         <KpiCard
           label="FILTERED // 当前筛选"
           value={String(filteredNodes.length).padStart(2, '0')}
-          sub="满足搜索与地区条件的节点。"
+          tone="default"
+          sub="满足搜索与地区条件的节点"
         />
         <KpiCard
           label="PICKED // 待建组勾选"
           value={String(picked.length).padStart(2, '0')}
-          accentGreen
-          sub="勾选后可一键创建群组。"
+          tone="default"
+          sub="勾选后可一键创建群组"
         />
       </div>
 
-      <div className="flex flex-col gap-5">
-        <Panel
-          idx="01"
-          title="SUBSCRIPTIONS // 订阅源管理"
-          tag={`${providers.length} SOURCES`}
-          tagTone={providers.length > 0 ? 'ok' : ''}
-        >
+      <Panel
+        idx="01"
+        title="SUBSCRIPTIONS // 订阅源管理"
+        tag={`${providers.length} SOURCES`}
+        tagTone={providers.length > 0 ? 'ok' : ''}
+      >
           {providers.length === 0 ? (
             <div className="py-10 flex flex-col items-center gap-3 text-center">
               <div className="text-[14px] font-bold text-[var(--text)]">暂无订阅源</div>
@@ -407,43 +408,39 @@ export function ProvidersPage({
           tagTone={filteredNodes.length > 0 ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
-                <div className="flex items-center flex-1 min-w-[220px] max-w-[420px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
-                  <span className="px-3 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
-                    FILTER &gt;
-                  </span>
-                  <input
-                    type="text"
-                    className="flex-1 min-w-0 py-2 pr-2 border-0 bg-transparent text-[var(--text)] text-[13.5px] outline-none"
-                    value={search}
-                    onChange={e => setSearch(e.target.value)}
-                    placeholder="搜索节点名称或协议类型"
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      onClick={() => setSearch('')}
-                      aria-label="清空搜索"
-                      className="px-2.5 py-2 text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold cursor-pointer bg-transparent border-0 shrink-0"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-                {providers.length > 0 && (
-                  <OptionGroup
-                    value={providerFilter}
-                    onChange={setProviderFilter}
-                    options={[
-                      { value: 'ALL', label: '全部来源' },
-                      ...providers.map(p => ({ value: p.name, label: p.name })),
-                    ]}
-                  />
-                )}
-              </div>
+            {/* Row 1: SearchBar (flex-1) + provider OptionGroup (36px) */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <SearchBar
+                value={search}
+                onChange={setSearch}
+                placeholder="搜索节点名称或协议类型"
+              />
+              {providers.length > 0 && (
+                <OptionGroup
+                  size="md"
+                  value={providerFilter}
+                  onChange={setProviderFilter}
+                  options={[
+                    { value: 'ALL', label: '全部来源' },
+                    ...providers.map(p => ({ value: p.name, label: p.name })),
+                  ]}
+                />
+              )}
+            </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+            {/* Row 2: Region filters (32px) + selection actions (32px) */}
+            <div className="flex items-center justify-between gap-2.5 flex-wrap">
+              <OptionGroup
+                size="sm"
+                value={regionFilter}
+                onChange={setRegionFilter}
+                options={[
+                  { value: 'ALL', label: '全部地区' },
+                  ...REGION_PRESETS.map(r => ({ value: r.id, label: r.label })),
+                ]}
+              />
+
+              <div className="flex items-center gap-2 flex-wrap ml-auto">
                 {filteredNodes.length > 0 && (
                   <Button size="sm" onClick={handlePickAllFiltered}>
                     全选当前结果 ({filteredNodes.length})
@@ -467,17 +464,6 @@ export function ProvidersPage({
                   </>
                 )}
               </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <OptionGroup
-                value={regionFilter}
-                onChange={setRegionFilter}
-                options={[
-                  { value: 'ALL', label: '全部地区' },
-                  ...REGION_PRESETS.map(r => ({ value: r.id, label: r.label })),
-                ]}
-              />
             </div>
 
             {filteredNodes.length === 0 ? (
@@ -557,7 +543,6 @@ export function ProvidersPage({
             )}
           </div>
         </Panel>
-      </div>
 
       <Modal
         open={modalOpen}

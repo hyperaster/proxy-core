@@ -199,7 +199,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.0"
+      brandVersion="V0.3.1"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -330,7 +330,7 @@ function ProxyHubInner() {
   if (authMode === 'loading' || !user) {
     return (
       <div className="fixed inset-0 bg-[var(--bg)] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
-        INITIALIZING PROXY HUB TERMINAL...
+        正在初始化终端...
       </div>
     );
   }

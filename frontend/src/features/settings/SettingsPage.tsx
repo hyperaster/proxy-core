@@ -254,14 +254,7 @@ export function SettingsPage({
         <KpiCard
           label="CORE // 内核健康"
           value={mihomoOnline ? 'ONLINE' : proc?.running ? 'STARTING' : 'OFFLINE'}
-          accentGreen={mihomoOnline && restarts === 0}
-          valueStyle={
-            !mihomoOnline
-              ? { color: 'var(--danger)' }
-              : restarts > 0
-                ? { color: 'var(--warn)' }
-                : undefined
-          }
+          tone={mihomoOnline ? 'ok' : proc?.running ? 'default' : 'danger'}
           sub={
             proc?.running
               ? `PID ${proc.pid} · 运行 ${fmtUptime(proc.uptime_sec)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''}`
@@ -271,19 +264,20 @@ export function SettingsPage({
         <KpiCard
           label="MODE // 分流模式"
           value={(core?.mode || 'rule').toUpperCase()}
+          tone="default"
           sub={core?.cn_direct ? '中国大陆直连已启用' : '全流量按默认出口分流'}
-          accentGreen
         />
         <KpiCard
           label="PORT // 混合端口"
           value={core?.mixed_port ?? '—'}
+          tone="default"
           sub="全局 HTTP / SOCKS5 入口"
         />
         <KpiCard
           label="ALERTS // NTFY 巡检"
           value={ui?.ntfy_enabled ? 'ACTIVE' : 'OFF'}
+          tone={ui?.ntfy_enabled ? 'ok' : 'default'}
           sub={settingsDirty ? '存在未保存的配置改动' : '内核崩毁 / 订阅到期 / 流量阈值'}
-          accentGreen={Boolean(ui?.ntfy_enabled)}
         />
       </div>
 
@@ -472,9 +466,11 @@ export function SettingsPage({
               </div>
 
               <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-                <span className="ef-mono text-[11px] text-[var(--text-3)]">
-                  {settingsDirty ? '存在未保存的参数修改。' : '当前运行参数与告警配置已同步。'}
-                </span>
+                {settingsDirty ? (
+                  <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+                ) : (
+                  <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+                )}
                 <div className="flex items-center gap-2 flex-wrap">
                   <Button
                     variant="outline"

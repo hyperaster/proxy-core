@@ -258,7 +258,7 @@ export function GroupsPage({
   const restarts = proc?.restarts ?? 0;
 
   return (
-    <section className="ef-anim-page w-full flex flex-col gap-5">
+    <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="SECTOR 01 // MULTI-PORT ROUTING MATRIX"
         title="GROUPS // 策略与代理组"
@@ -284,38 +284,33 @@ export function GroupsPage({
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3.5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="GROUPS // 策略组"
           value={String(groups.length).padStart(2, '0')}
-          sub="策略分组与出站调度编排。"
+          tone="default"
+          sub="策略分组与出站调度编排"
         />
         <KpiCard
           label="LISTENERS // 代理端口"
           value={String(listeners.length).padStart(2, '0')}
-          accentGreen
-          sub="HTTP / SOCKS5 混合代理入口。"
+          tone="default"
+          sub="HTTP / SOCKS5 混合代理入口"
         />
         <KpiCard
           label="NODES // 节点池"
           value={String(nodes.length).padStart(2, '0')}
-          sub={`来自 ${overview?.providers?.length ?? 0} 个订阅源。`}
+          tone="default"
+          sub={`来自 ${overview?.providers?.length ?? 0} 个订阅源`}
         />
         <KpiCard
           label="CORE // 内核状态"
           value={overview?.mihomo_online ? 'ONLINE' : 'OFFLINE'}
-          accentGreen={Boolean(overview?.mihomo_online) && restarts === 0}
-          valueStyle={
-            !overview?.mihomo_online
-              ? { fontSize: '20px', color: 'var(--danger)' }
-              : restarts > 0
-                ? { fontSize: '20px', color: 'var(--warn)' }
-                : { fontSize: '20px' }
-          }
+          tone={overview?.mihomo_online ? 'ok' : 'danger'}
           sub={
             overview?.mihomo_online
               ? `UP ${fmtUptime(proc?.uptime_sec ?? 0)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''} · ${(overview.mihomo_version || 'MIHOMO').toUpperCase()}`
-              : '等待内核就绪。'
+              : '等待内核就绪'
           }
         />
       </div>
@@ -339,7 +334,7 @@ export function GroupsPage({
               <button
                 type="button"
                 onClick={() => setOnlyUsable(v => !v)}
-                className={`ef-pressable inline-flex items-center justify-center px-2.5 py-1.5 text-[12px] font-bold border whitespace-nowrap cursor-pointer ${
+                className={`ef-pressable inline-flex items-center justify-center h-[32px] px-2.5 text-[12px] font-bold border whitespace-nowrap cursor-pointer ${
                   onlyUsable
                     ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
                     : 'bg-[var(--surface)] border-[var(--border-strong)] text-[var(--text-2)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]'
@@ -355,7 +350,7 @@ export function GroupsPage({
         )}
 
         {loading && groups.length === 0 ? (
-          <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">LOADING GROUPS...</div>
+          <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载策略组...</div>
         ) : groups.length === 0 ? (
           <div className="py-12 flex flex-col items-center gap-3 text-center">
             <div className="text-[14px] font-bold text-[var(--text)]">尚未创建任何策略组</div>

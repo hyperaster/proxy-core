@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { ListenerItem, NodeItem, ProviderItem, ProxyGroupItem } from '../../api/types';
-import { Button, Field, Modal, OptionGroup, Switch, useToast } from '../../components/endfield';
+import { Button, Field, Modal, OptionGroup, SearchBar, Switch, useToast } from '../../components/endfield';
 
 interface GroupComposerModalProps {
   open: boolean;
@@ -479,30 +479,14 @@ export function GroupComposerModal({
             <div className="ef-anim-fade p-3.5 flex flex-col gap-3">
               {/* Search + Provider filter */}
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center flex-1 min-w-[200px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent-ui)]">
-                  <span className="px-2.5 ef-mono text-[11px] font-bold text-[var(--text-3)] shrink-0">
-                    FILTER &gt;
-                  </span>
-                  <input
-                    type="text"
-                    className="flex-1 min-w-0 py-1.5 pr-2 border-0 bg-transparent text-[var(--text)] text-[13px] outline-none"
-                    value={nodeSearch}
-                    onChange={e => setNodeSearch(e.target.value)}
-                    placeholder="按节点名称或协议搜索"
-                  />
-                  {nodeSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setNodeSearch('')}
-                      aria-label="清空搜索"
-                      className="px-2 py-1.5 text-[var(--text-3)] hover:text-[var(--text)] ef-mono text-[12px] cursor-pointer bg-transparent border-0 shrink-0"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
+                <SearchBar
+                  value={nodeSearch}
+                  onChange={setNodeSearch}
+                  placeholder="按节点名称或协议搜索"
+                />
                 {providers.length > 1 && (
                   <OptionGroup
+                    size="md"
                     value={providerFilter}
                     onChange={setProviderFilter}
                     options={[
@@ -822,7 +806,7 @@ export function GroupComposerModal({
                       <label className="text-[12.5px] font-bold text-[var(--text)] whitespace-nowrap">
                         UDP 转发
                       </label>
-                      <div className="h-[38px] px-3 border border-[var(--border-strong)] bg-[var(--surface-2)] flex items-center justify-center">
+                      <div className="h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface-2)] flex items-center justify-center">
                         <Switch
                           checked={li.udp}
                           onCheckedChange={v => updateListenerDraft(li.id, { udp: v })}
