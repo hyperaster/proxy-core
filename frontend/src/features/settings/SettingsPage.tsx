@@ -18,6 +18,8 @@ import {
 
 interface SettingsPageProps {
   groupNames?: string[];
+  liveMihomoOnline?: boolean | null;
+  liveProcess?: ProcessStatus | null;
   onRefreshOverview: () => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
 }
@@ -35,6 +37,8 @@ function fmtUptime(sec: number): string {
 
 export function SettingsPage({
   groupNames = [],
+  liveMihomoOnline,
+  liveProcess,
   onRefreshOverview,
   onDirtyChange,
 }: SettingsPageProps) {
@@ -83,9 +87,16 @@ export function SettingsPage({
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (liveMihomoOnline !== undefined && liveMihomoOnline !== null) {
+      setMihomoOnline(Boolean(liveMihomoOnline));
+    }
+    if (liveProcess) setProc(liveProcess);
+  }, [liveMihomoOnline, liveProcess]);
+
   const effectiveGroupNames = useMemo(() => {
-    const merged = new Set<string>([...fetchedGroups, ...groupNames]);
-    return Array.from(merged);
+    if (groupNames.length > 0) return Array.from(new Set(groupNames));
+    return Array.from(new Set(fetchedGroups));
   }, [fetchedGroups, groupNames]);
 
   const defaultTargetOptions = useMemo<DropdownOption[]>(() => {
@@ -227,8 +238,10 @@ export function SettingsPage({
   const handleRestartCore = async () => {
     const ok = await confirm({
       title: '重启 MIHOMO 内核进程',
-      message: '重启过程将短暂中断正在进行的代理连接（约 1-2 秒），确认继续？',
-      confirmLabel: '确认重启',
+      message: settingsDirty
+        ? '重启将短暂中断代理连接（约 1-2 秒），且当前存在未保存的系统设置改动，重启后未保存的改动将丢失，确认继续？'
+        : '重启过程将短暂中断正在进行的代理连接（约 1-2 秒），确认继续？',
+      confirmLabel: settingsDirty ? '放弃改动并重启' : '确认重启',
       danger: true,
     });
     if (!ok) return;

@@ -114,7 +114,7 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
     };
   }, [active, poll]);
 
-  const filteredConns = useMemo(() => {
+  const { filteredConns, matchedConnCount } = useMemo(() => {
     const q = connSearch.trim().toLowerCase();
     const list = connections.filter(c => {
       if (!q) return true;
@@ -127,7 +127,7 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
       if (connSort === 'recent') return String(b.start || '').localeCompare(String(a.start || ''));
       return (b.download || 0) + (b.upload || 0) - ((a.download || 0) + (a.upload || 0));
     });
-    return list.slice(0, 120);
+    return { matchedConnCount: list.length, filteredConns: list.slice(0, 120) };
   }, [connections, connSearch, connSort]);
 
   const filteredLogs = useMemo(() => {
@@ -233,7 +233,7 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
       <Panel
         idx="01"
         title="CONNECTIONS // 活跃连接列表"
-        tag={initialLoading ? '...' : `${filteredConns.length} / ${connections.length}`}
+        tag={initialLoading ? '...' : `${matchedConnCount} / ${connections.length}`}
         tagTone={initialLoading ? '' : connections.length > 0 ? 'ok' : ''}
       >
         <div className="flex flex-col gap-3">

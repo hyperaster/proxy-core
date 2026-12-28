@@ -15,6 +15,7 @@ import {
 interface GroupsPageProps {
   overview: OverviewResponse | null;
   loading: boolean;
+  loadError?: string;
   onRefresh: () => Promise<void>;
   onCreateGroup: () => void;
   onEditGroup: (g: ProxyGroupItem) => void;
@@ -75,6 +76,7 @@ function reloadNotice(reload: ReloadResult | undefined, fallback: string): strin
 export function GroupsPage({
   overview,
   loading,
+  loadError = '',
   onRefresh,
   onCreateGroup,
   onEditGroup,
@@ -82,7 +84,14 @@ export function GroupsPage({
   const { toast } = useToast();
   const { confirm } = useDialog();
 
-  const [testingGroup, setTestingGroup] = useState<string | null>(null);
+  const [testingGroups, setTestingGroups] = useState<Set<string>>(new Set());
+  const markGroupBusy = (name: string, busy: boolean) =>
+    setTestingGroups(prev => {
+      const next = new Set(prev);
+      if (busy) next.add(name);
+      else next.delete(name);
+      return next;
+    });
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [localDelays, setLocalDelays] = useState<Record<string, number>>({});
 
@@ -195,7 +204,7 @@ export function GroupsPage({
   };
 
   const handleTestDelay = async (g: ProxyGroupItem) => {
-    setTestingGroup(g.name);
+    markGroupBusy(g.name, true);
     try {
       await runGroupDelayTest(g);
       await onRefresh();
@@ -203,7 +212,7 @@ export function GroupsPage({
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setTestingGroup(null);
+      markGroupBusy(g.name, false);
     }
   };
 
@@ -215,12 +224,14 @@ export function GroupsPage({
       for (let i = 0; i < groups.length; i += 1) {
         const g = groups[i];
         setBatchProgress(`测速 ${i + 1}/${groups.length}`);
-        setTestingGroup(g.name);
+        markGroupBusy(g.name, true);
         try {
           await runGroupDelayTest(g);
           okCount += 1;
         } catch {
           failCount += 1;
+        } finally {
+          markGroupBusy(g.name, false);
         }
       }
       await onRefresh();
@@ -230,7 +241,7 @@ export function GroupsPage({
           : `全部 ${okCount} 个策略组测速完成`,
       );
     } finally {
-      setTestingGroup(null);
+      setTestingGroups(new Set());
       setBatchProgress(null);
     }
   };
@@ -363,7 +374,15 @@ export function GroupsPage({
 
         {loading && groups.length === 0 ? (
           <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载策略组...</div>
-        ) : groups.length === 0 ? (
+        ) : groups.length === 0 ? loadError ? (
+          <div className="py-12 flex flex-col items-center gap-3 text-center">
+            <div className="text-[14px] font-bold text-[var(--danger)]">控制台状态加载失败</div>
+            <div className="text-[12.5px] text-[var(--text-3)] max-w-[520px] break-words">{loadError}</div>
+            <Button variant="accent" onClick={() => void onRefresh()}>
+              ↻ 重试加载
+            </Button>
+          </div>
+        ) : (
           <div className="py-12 flex flex-col items-center gap-3 text-center">
             <div className="text-[14px] font-bold text-[var(--text)]">尚未创建任何策略组</div>
             <div className="text-[12.5px] text-[var(--text-3)]">
@@ -467,10 +486,10 @@ export function GroupsPage({
                       <Button
                         size="sm"
                         onClick={() => void handleTestDelay(g)}
-                        disabled={testingGroup === g.name || Boolean(batchProgress) || !overview?.mihomo_online}
-                        className={testingGroup === g.name ? 'ef-anim-pulse' : ''}
+                        disabled={testingGroups.has(g.name) || Boolean(batchProgress) || !overview?.mihomo_online}
+                        className={testingGroups.has(g.name) ? 'ef-anim-pulse' : ''}
                       >
-                        {testingGroup === g.name ? '测速中...' : '▶ 测速'}
+                        {testingGroups.has(g.name) ? '测速中...' : '▶ 测速'}
                       </Button>
                       <Button size="sm" variant="danger" onClick={() => void handleDeleteGroup(g)}>
                         删除

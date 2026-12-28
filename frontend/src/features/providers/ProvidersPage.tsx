@@ -8,6 +8,9 @@ interface ProvidersPageProps {
   nodes: NodeItem[];
   mihomoOnline: boolean;
   loading?: boolean;
+  loadError?: string;
+  expiryAlertDays?: number;
+  trafficAlertPct?: number;
   onRefresh: () => Promise<void>;
   onCreateGroupFromNodes: (nodeNames: string[]) => void;
 }
@@ -33,13 +36,16 @@ function fmtBytes(n?: number): string {
   return `${val.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
 }
 
-function fmtExpire(expireSec?: number): { label: string; tone: 'ok' | 'warn' | 'danger' } | null {
+function fmtExpire(
+  expireSec?: number,
+  warnDays = 7,
+): { label: string; tone: 'ok' | 'warn' | 'danger' } | null {
   if (!expireSec || expireSec <= 0) return null;
   const d = new Date(expireSec * 1000);
   const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const days = Math.ceil((expireSec * 1000 - Date.now()) / 86400000);
   if (days <= 0) return { label: `已过期 (${dateStr})`, tone: 'danger' };
-  if (days <= 7) return { label: `剩余 ${days} 天 (${dateStr})`, tone: 'warn' };
+  if (days <= Math.max(1, warnDays)) return { label: `剩余 ${days} 天 (${dateStr})`, tone: 'warn' };
   return { label: `剩余 ${days} 天 (${dateStr})`, tone: 'ok' };
 }
 
@@ -56,6 +62,9 @@ export function ProvidersPage({
   nodes,
   mihomoOnline,
   loading = false,
+  loadError = '',
+  expiryAlertDays = 7,
+  trafficAlertPct = 85,
   onRefresh,
   onCreateGroupFromNodes,
 }: ProvidersPageProps) {
@@ -66,12 +75,32 @@ export function ProvidersPage({
   const [providerFilter, setProviderFilter] = useState('ALL');
   const [regionFilter, setRegionFilter] = useState('ALL');
   const [picked, setPicked] = useState<string[]>([]);
-  const [busyProvider, setBusyProvider] = useState<string | null>(null);
-  const [testingNode, setTestingNode] = useState<string | null>(null);
+  const [busyProviders, setBusyProviders] = useState<Set<string>>(new Set());
+  const [testingNodes, setTestingNodes] = useState<Set<string>>(new Set());
+  const markProviderBusy = (name: string, busy: boolean) =>
+    setBusyProviders(prev => {
+      const next = new Set(prev);
+      if (busy) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  const markNodeBusy = (name: string, busy: boolean) =>
+    setTestingNodes(prev => {
+      const next = new Set(prev);
+      if (busy) next.add(name);
+      else next.delete(name);
+      return next;
+    });
   const [localNodeDelays, setLocalNodeDelays] = useState<Record<string, number>>({});
 
   const initialLoading = loading && providers.length === 0 && nodes.length === 0;
   const filterActive = Boolean(search.trim()) || providerFilter !== 'ALL' || regionFilter !== 'ALL';
+
+  useEffect(() => {
+    if (providerFilter !== 'ALL' && !providers.some(p => p.name === providerFilter)) {
+      setProviderFilter('ALL');
+    }
+  }, [providers, providerFilter]);
 
   useEffect(() => {
     const liveSet = new Set(nodes.map(n => n.name));
@@ -79,12 +108,14 @@ export function ProvidersPage({
       const next = prev.filter(name => liveSet.has(name));
       return next.length === prev.length ? prev : next;
     });
+    const freshDelays = new Map(nodes.map(n => [n.name, n.delay]));
     setLocalNodeDelays(prev => {
       if (Object.keys(prev).length === 0) return prev;
       let changed = false;
       const next: Record<string, number> = {};
       for (const [k, v] of Object.entries(prev)) {
-        if (!liveSet.has(k)) {
+        const fresh = freshDelays.get(k);
+        if (!liveSet.has(k) || (fresh !== null && fresh !== undefined)) {
           changed = true;
         } else {
           next[k] = v;
@@ -177,7 +208,7 @@ export function ProvidersPage({
   };
 
   const handleRefreshProvider = async (name: string) => {
-    setBusyProvider(name);
+    markProviderBusy(name, true);
     try {
       await proxyApi.refreshProvider(name);
       await onRefresh();
@@ -185,12 +216,12 @@ export function ProvidersPage({
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusyProvider(null);
+      markProviderBusy(name, false);
     }
   };
 
   const handleHealthcheck = async (name: string) => {
-    setBusyProvider(name);
+    markProviderBusy(name, true);
     try {
       await proxyApi.healthcheckProvider(name);
       setLocalNodeDelays({});
@@ -199,12 +230,12 @@ export function ProvidersPage({
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusyProvider(null);
+      markProviderBusy(name, false);
     }
   };
 
   const handleTestSingleNode = async (name: string) => {
-    setTestingNode(name);
+    markNodeBusy(name, true);
     try {
       const res = await proxyApi.testNodeDelay(name);
       const isTimeout = Boolean(res.timeout) || !res.delay || res.delay <= 0;
@@ -214,7 +245,7 @@ export function ProvidersPage({
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setTestingNode(null);
+      markNodeBusy(name, false);
     }
   };
 
@@ -299,7 +330,15 @@ export function ProvidersPage({
       >
           {initialLoading ? (
             <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">正在加载订阅源...</div>
-          ) : providers.length === 0 ? (
+          ) : providers.length === 0 ? loadError ? (
+            <div className="py-10 flex flex-col items-center gap-3 text-center">
+              <div className="text-[14px] font-bold text-[var(--danger)]">订阅状态加载失败</div>
+              <div className="text-[12.5px] text-[var(--text-3)] max-w-[520px] break-words">{loadError}</div>
+              <Button variant="accent" onClick={() => void onRefresh()}>
+                ↻ 重试加载
+              </Button>
+            </div>
+          ) : (
             <div className="py-10 flex flex-col items-center gap-3 text-center">
               <div className="text-[14px] font-bold text-[var(--text)]">暂无订阅源</div>
               <div className="text-[12.5px] text-[var(--text-3)]">
@@ -316,7 +355,7 @@ export function ProvidersPage({
                 const used = (info.Upload || 0) + (info.Download || 0);
                 const total = info.Total || 0;
                 const pct = total > 0 ? Math.min(100, (used * 100) / total) : 0;
-                const expInfo = fmtExpire(info.Expire);
+                const expInfo = fmtExpire(info.Expire, expiryAlertDays);
                 return (
                   <article
                     key={p.name}
@@ -352,16 +391,16 @@ export function ProvidersPage({
                         <Button
                           size="sm"
                           onClick={() => void handleRefreshProvider(p.name)}
-                          disabled={busyProvider === p.name || !mihomoOnline}
-                          className={busyProvider === p.name ? 'ef-anim-pulse' : ''}
+                          disabled={busyProviders.has(p.name) || !mihomoOnline}
+                          className={busyProviders.has(p.name) ? 'ef-anim-pulse' : ''}
                         >
-                          {busyProvider === p.name ? '处理中...' : '↻ 更新订阅'}
+                          {busyProviders.has(p.name) ? '处理中...' : '↻ 更新订阅'}
                         </Button>
                         <Button
                           size="sm"
                           onClick={() => void handleHealthcheck(p.name)}
-                          disabled={busyProvider === p.name || !mihomoOnline}
-                          className={busyProvider === p.name ? 'ef-anim-pulse' : ''}
+                          disabled={busyProviders.has(p.name) || !mihomoOnline}
+                          className={busyProviders.has(p.name) ? 'ef-anim-pulse' : ''}
                         >
                           ▶ 全量测速
                         </Button>
@@ -383,7 +422,7 @@ export function ProvidersPage({
                             className={`font-bold ${
                               pct >= 95
                                 ? 'text-[var(--danger)]'
-                                : pct >= 85
+                                : pct >= trafficAlertPct
                                   ? 'text-[var(--warn)]'
                                   : 'text-[var(--ok)]'
                             }`}
@@ -397,7 +436,11 @@ export function ProvidersPage({
                             style={{
                               width: `${pct}%`,
                               backgroundColor:
-                                pct >= 95 ? 'var(--danger)' : pct >= 85 ? 'var(--warn)' : 'var(--ok)',
+                                pct >= 95
+                                  ? 'var(--danger)'
+                                  : pct >= trafficAlertPct
+                                    ? 'var(--warn)'
+                                    : 'var(--ok)',
                             }}
                           />
                         </div>
@@ -544,10 +587,10 @@ export function ProvidersPage({
                         </button>
                         <button
                           type="button"
-                          disabled={!mihomoOnline || testingNode === n.name}
+                          disabled={!mihomoOnline || testingNodes.has(n.name)}
                           onClick={() => void handleTestSingleNode(n.name)}
                           className={`ef-pressable ef-mono text-[11px] font-bold px-2 py-1 border border-[var(--border)] bg-[var(--surface)] cursor-pointer shrink-0 hover:border-[var(--accent-ui)] transition-colors duration-200 ${
-                            testingNode === n.name ? 'ef-anim-pulse' : ''
+                            testingNodes.has(n.name) ? 'ef-anim-pulse' : ''
                           } ${
                             effectiveDelay == null
                               ? 'text-[var(--text-2)]'
@@ -560,7 +603,7 @@ export function ProvidersPage({
                                     : 'text-[var(--danger)]'
                           }`}
                         >
-                          {testingNode === n.name
+                          {testingNodes.has(n.name)
                             ? '...'
                             : effectiveDelay == null
                               ? '测速'

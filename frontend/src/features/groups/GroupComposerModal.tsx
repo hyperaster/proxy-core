@@ -28,17 +28,36 @@ interface ListenerDraft {
   udp: boolean;
   authUser: string;
   authPass: string;
+  authExtra: { username: string; password: string }[];
 }
 
 const REGION_HINTS = ['香港', '日本', '美国', '新加坡', '台湾', '韩国'];
 const KNOWN_BUILTINS = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
 
-function compileMihomoRegex(pattern: string): RegExp {
+const RE2_UNSUPPORTED: Array<[RegExp, string]> = [
+  [/\(\?[=!]/, 'lookahead assertions'],
+  [/\(\?<[=!]/, 'lookbehind assertions'],
+  [/\(\?[>|(]/, 'atomic/conditional groups'],
+  [/\\(?:[1-9]|k<|g<|k')/, 'backreferences'],
+  [/\(\?P=/, 'named backreferences'],
+  [/\*\+|\+\+|\?\+/, 'possessive quantifiers'],
+];
+
+function compileMihomoRegex(pattern: string, label = '正则'): RegExp {
   const trimmed = pattern.trim();
-  if (trimmed.startsWith('(?i)')) {
-    return new RegExp(trimmed.slice(4), 'i');
+  for (const [rx, desc] of RE2_UNSUPPORTED) {
+    if (rx.test(trimmed)) {
+      throw new Error(`${label}使用了 mihomo (RE2) 不支持的正则语法：${desc}`);
+    }
   }
-  return new RegExp(trimmed);
+  try {
+    if (trimmed.startsWith('(?i)')) {
+      return new RegExp(trimmed.slice(4), 'i');
+    }
+    return new RegExp(trimmed);
+  } catch (e) {
+    throw new Error(`${label}包含正则语法错误：${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 function suggestNextPort(allListeners: ListenerItem[], drafts: ListenerDraft[]): number {
@@ -146,6 +165,10 @@ export function GroupComposerModal({
           udp: li.udp ?? true,
           authUser: li.users?.[0]?.username || '',
           authPass: li.users?.[0]?.password || '',
+          authExtra: (li.users || []).slice(1).map(u => ({
+            username: String(u.username || ''),
+            password: String(u.password || ''),
+          })),
         })),
       );
     } else {
@@ -195,8 +218,8 @@ export function GroupComposerModal({
     let incRe: RegExp | null = null;
     let excRe: RegExp | null = null;
     try {
-      if (filterExpr.trim()) incRe = compileMihomoRegex(filterExpr);
-      if (excludeExpr.trim()) excRe = compileMihomoRegex(excludeExpr);
+      if (filterExpr.trim()) incRe = compileMihomoRegex(filterExpr, '包含正则');
+      if (excludeExpr.trim()) excRe = compileMihomoRegex(excludeExpr, '排除正则');
     } catch (e) {
       return { matched: [] as NodeItem[], error: e instanceof Error ? e.message : String(e) };
     }
@@ -235,6 +258,7 @@ export function GroupComposerModal({
         udp: true,
         authUser: '',
         authPass: '',
+        authExtra: [],
       },
     ]);
   };
@@ -272,7 +296,7 @@ export function GroupComposerModal({
       toast('请至少选择一个订阅源或保留静态节点');
       return;
     }
-    if (selectionMode === 'filter' && regexPreview.error) {
+    if (selectionMode === 'filter' && regexPreview.error && regexPreview.error.includes('mihomo (RE2)')) {
       toast(`正则语法错误：${regexPreview.error}`);
       return;
     }
@@ -305,7 +329,12 @@ export function GroupComposerModal({
         listen: d.listen.trim() || '0.0.0.0',
         proxy: trimmedName,
         udp: d.udp,
-        users: d.authUser.trim() ? [{ username: d.authUser.trim(), password: d.authPass }] : [],
+        users: [
+          ...(d.authUser.trim()
+            ? [{ username: d.authUser.trim(), password: d.authPass }]
+            : []),
+          ...(d.authExtra || []).filter(u => u.username).map(u => ({ ...u })),
+        ],
       });
     }
 
@@ -467,12 +496,14 @@ export function GroupComposerModal({
               value={selectionMode}
               onChange={v => {
                 const next = v as 'manual' | 'filter';
-                if (next === 'manual' && selectedNodes.length === 0) {
+                if (next === 'manual') {
                   const seed =
                     regexPreview.matched.length > 0
                       ? regexPreview.matched.map(n => n.name)
                       : (editingGroup?.runtime_nodes || []).map(n => n.name);
-                  if (seed.length > 0) setSelectedNodes(Array.from(new Set(seed)));
+                  if (seed.length > 0) {
+                    setSelectedNodes(prev => Array.from(new Set([...prev, ...seed])));
+                  }
                 }
                 setSelectionMode(next);
               }}

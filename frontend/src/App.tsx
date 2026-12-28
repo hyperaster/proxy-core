@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { proxyApi, setOnAuthRequired } from './api/client';
 import type { AuthMeResponse, OverviewResponse, ProxyGroupItem, UserInfo } from './api/types';
 import { AccountMenu, AppShell, Button, DialogProvider, ToastProvider, useDialog, useToast, type NavItem } from './components/endfield';
@@ -102,21 +102,30 @@ function ProxyHubWorkspace({
 
   const [activeTab, setActiveTab] = useState<TabId>(readInitialTab);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [overviewError, setOverviewError] = useState('');
   const [loading, setLoading] = useState(true);
   const [settingsHasUnsaved, setSettingsHasUnsaved] = useState(false);
+  const overviewReqSeq = useRef(0);
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ProxyGroupItem | null>(null);
   const [seedNodes, setSeedNodes] = useState<string[]>([]);
 
   const loadOverview = useCallback(async () => {
+    const seq = ++overviewReqSeq.current;
     try {
       const data = await proxyApi.overview();
+      if (seq !== overviewReqSeq.current) return;
       setOverview(data);
+      setOverviewError('');
     } catch (e) {
-      if (!String(e).includes('登录')) toast(e instanceof Error ? e.message : String(e));
+      if (seq === overviewReqSeq.current) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setOverviewError(msg);
+        if (!msg.includes('登录')) toast(msg);
+      }
     } finally {
-      setLoading(false);
+      if (seq === overviewReqSeq.current) setLoading(false);
     }
   }, [toast]);
 
@@ -126,7 +135,7 @@ function ProxyHubWorkspace({
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && activeTab !== 'settings' && !composerOpen) {
+      if (document.visibilityState === 'visible' && !composerOpen) {
         void loadOverview();
       }
     }, 15000);
@@ -225,7 +234,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.4"
+      brandVersion="V0.3.5"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -256,6 +265,7 @@ function ProxyHubWorkspace({
         <GroupsPage
           overview={overview}
           loading={loading}
+          loadError={overviewError}
           onRefresh={loadOverview}
           onCreateGroup={() => openCreateGroup([])}
           onEditGroup={openEditGroup}
@@ -268,6 +278,9 @@ function ProxyHubWorkspace({
           nodes={overview?.nodes || []}
           mihomoOnline={Boolean(overview?.mihomo_online)}
           loading={loading}
+          loadError={overviewError}
+          expiryAlertDays={overview?.ui_settings?.expiry_alert_days ?? 7}
+          trafficAlertPct={overview?.ui_settings?.traffic_alert_pct ?? 85}
           onRefresh={loadOverview}
           onCreateGroupFromNodes={picked => {
             setActiveTab('groups');
@@ -287,6 +300,8 @@ function ProxyHubWorkspace({
       {activeTab === 'settings' && (
         <SettingsPage
           groupNames={(overview?.groups || []).map(g => g.name)}
+          liveMihomoOnline={overview?.mihomo_online ?? null}
+          liveProcess={overview?.process ?? null}
           onRefreshOverview={loadOverview}
           onDirtyChange={setSettingsHasUnsaved}
         />
