@@ -13,7 +13,8 @@ _TOPIC_RE = re.compile(r"^[A-Za-z0-9_.\-/]{1,128}$")
 
 def _encode_title(title: str) -> str:
     """Encode a title header without RFC-2047 line folding (Go net/http rejects folded newlines)."""
-    text = str(title or "")
+    # Strip CR/LF (and other header-breaking control chars) before any encoding path.
+    text = re.sub(r"[\r\n]+", " ", str(title or "")).strip()
     if not text:
         return "PROXY HUB"
     try:

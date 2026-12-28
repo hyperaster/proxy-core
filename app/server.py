@@ -17,7 +17,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.3.4"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -195,6 +195,21 @@ def create_server(
         def log_message(self, fmt: str, *args: Any) -> None:
             pass
 
+        def _unread_body(self) -> bool:
+            if self.headers.get("Transfer-Encoding"):
+                return True
+            raw_cl = self.headers.get("Content-Length")
+            try:
+                clen = int(raw_cl or "0")
+            except (TypeError, ValueError):
+                return True
+            return clen > 0 and not getattr(self, "_body_consumed", False)
+
+        def _maybe_close_unread(self) -> None:
+            if self._unread_body():
+                self.send_header("Connection", "close")
+                self.close_connection = True
+
         def _send_json(
             self,
             status: int,
@@ -206,6 +221,7 @@ def create_server(
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self._maybe_close_unread()
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -217,20 +233,32 @@ def create_server(
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
+            self._maybe_close_unread()
             self.end_headers()
             self.wfile.write(body)
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or "0")
             if length <= 0:
+                self._body_consumed = True
                 return {}
             if length > 10 * 1024 * 1024:
                 raise ValueError("请求体过大")
             raw = self.rfile.read(length)
+            self._body_consumed = True
             data = json.loads(raw.decode("utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("JSON 请求体必须是对象")
             return data
+
+        def _is_https_request(self) -> bool:
+            return self.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
+
+        def _cookie_header(self, token: str) -> str:
+            return auth.build_set_cookie(token, secure=self._is_https_request())
+
+        def _clear_cookie_header(self) -> str:
+            return auth.build_clear_cookie(secure=self._is_https_request())
 
         def _require_auth(self) -> Optional[dict[str, Any]]:
             if store.count_users() == 0:
@@ -382,7 +410,7 @@ def create_server(
                     self._send_json(
                         200,
                         {"user": user, "token": tok},
-                        {"Set-Cookie": auth.build_set_cookie(tok)},
+                        {"Set-Cookie": self._cookie_header(tok)},
                     )
                     return
 
@@ -405,7 +433,7 @@ def create_server(
                     self._send_json(
                         200,
                         {"user": pub, "token": tok},
-                        {"Set-Cookie": auth.build_set_cookie(tok)},
+                        {"Set-Cookie": self._cookie_header(tok)},
                     )
                     return
 
@@ -413,7 +441,7 @@ def create_server(
                     cur_user = auth.authenticate_request(self.headers, self.path)
                     if cur_user:
                         store.bump_token_version(cur_user["id"])
-                    self._send_json(200, {"ok": True}, {"Set-Cookie": auth.build_clear_cookie()})
+                    self._send_json(200, {"ok": True}, {"Set-Cookie": self._clear_cookie_header()})
                     return
 
                 if path == "/api/auth/me" and method == "GET":
@@ -438,7 +466,7 @@ def create_server(
                     self._send_json(
                         200,
                         {"ok": True, "user": store.get_user_by_id(user["id"]), "token": tok},
-                        {"Set-Cookie": auth.build_set_cookie(tok)},
+                        {"Set-Cookie": self._cookie_header(tok)},
                     )
                     return
 
@@ -457,7 +485,7 @@ def create_server(
                     self._send_json(
                         200,
                         {"ok": True, "user": store.get_user_by_id(user["id"]), "token": tok},
-                        {"Set-Cookie": auth.build_set_cookie(tok)},
+                        {"Set-Cookie": self._cookie_header(tok)},
                     )
                     return
 
@@ -715,6 +743,8 @@ def create_server(
                         if ui_patch is not None and ui_patch.get("test_url")
                         else None
                     )
+                    if next_test_url and not next_test_url.startswith(("http://", "https://")):
+                        raise ValueError("测速地址必须以 http:// 或 https:// 开头")
                     next_test_interval: Optional[int] = None
                     if ui_patch is not None and "test_interval" in ui_patch and ui_patch["test_interval"] is not None:
                         try:
@@ -753,7 +783,7 @@ def create_server(
                 self._send_json(404, {"error": f"Unknown endpoint: {path}"})
             except MihomoError as e:
                 self._send_json(e.status, {"error": str(e)})
-            except ValueError as e:
+            except (ValueError, TypeError, OverflowError) as e:
                 self._send_json(400, {"error": str(e)})
             except Exception as e:
                 self._send_json(500, {"error": f"服务器内部错误: {e}"})

@@ -17,7 +17,9 @@ class TrafficStore:
         self.stats_path = os.path.join(self.hub_dir, "traffic_stats.json")
         self.flush_interval_sec = max(5.0, float(flush_interval_sec))
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._daily: dict[str, dict[str, int]] = {}
+        self._version = 0
         self._dirty = False
         self._last_flush = time.time()
         self._load()
@@ -60,6 +62,7 @@ class TrafficStore:
                     self._prune_old_days_locked()
                 rec["up"] += up_v
                 rec["down"] += down_v
+                self._version += 1
                 self._dirty = True
             if self._dirty and (now - self._last_flush) >= self.flush_interval_sec:
                 should_flush = True
@@ -67,22 +70,26 @@ class TrafficStore:
             self.flush()
 
     def flush(self) -> None:
-        with self._lock:
-            if not self._dirty and os.path.exists(self.stats_path):
-                return
-            snapshot = {"daily": {k: dict(v) for k, v in sorted(self._daily.items())}}
-            self._dirty = False
-            self._last_flush = time.time()
-        try:
-            tmp = self.stats_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.stats_path)
-        except Exception:
+        with self._flush_lock:
             with self._lock:
-                self._dirty = True
+                if not self._dirty and os.path.exists(self.stats_path):
+                    return
+                snapshot = {"daily": {k: dict(v) for k, v in sorted(self._daily.items())}}
+                version = self._version
+            try:
+                tmp = self.stats_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(snapshot, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.stats_path)
+                with self._lock:
+                    if self._version == version:
+                        self._dirty = False
+                    self._last_flush = time.time()
+            except Exception:
+                with self._lock:
+                    self._dirty = True
 
     def get_summary(self) -> dict[str, Any]:
         now_dt = datetime.datetime.now()

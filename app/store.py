@@ -67,14 +67,31 @@ class DataStore:
             self.write_json(self.secret_path, {"jwt_secret": sec})
             return sec
 
+    @staticmethod
+    def _to_bool(value: Any, default: bool) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            sval = value.strip().lower()
+            if sval in ("true", "1", "yes", "on"):
+                return True
+            if sval in ("false", "0", "no", "off", ""):
+                return False
+        return default
+
     def get_settings(self) -> dict[str, Any]:
         with self._lock:
             raw = self.read_json(self.settings_path, {})
             if not isinstance(raw, dict):
                 raw = {}
             out = {**DEFAULT_SETTINGS, **raw}
-            out["display_host"] = str(out.get("display_host", "") or "").strip()
-            out["test_url"] = str(out.get("test_url") or DEFAULT_SETTINGS["test_url"]).strip()
+            for k in ("display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic"):
+                val = out.get(k)
+                out[k] = str(val).strip() if val is not None else ""
+            if not out["test_url"]:
+                out["test_url"] = DEFAULT_SETTINGS["test_url"]
             try:
                 out["test_interval"] = max(30, min(86400, int(out.get("test_interval", 300))))
             except Exception:
@@ -83,12 +100,8 @@ class DataStore:
                 out["test_timeout_ms"] = max(500, min(30000, int(out.get("test_timeout_ms", 5000))))
             except Exception:
                 out["test_timeout_ms"] = 5000
-            out["auto_reload"] = bool(out.get("auto_reload", True))
-            out["ntfy_enabled"] = bool(out.get("ntfy_enabled", False))
-            out["ntfy_host"] = str(out.get("ntfy_host", "") or "").strip()
-            out["ntfy_base"] = str(out.get("ntfy_base", "") or "").strip()
-            out["ntfy_token"] = str(out.get("ntfy_token", "") or "").strip()
-            out["ntfy_topic"] = str(out.get("ntfy_topic", "") or "").strip()
+            out["auto_reload"] = self._to_bool(out.get("auto_reload"), True)
+            out["ntfy_enabled"] = self._to_bool(out.get("ntfy_enabled"), False)
             try:
                 out["expiry_alert_days"] = max(1, min(90, int(out.get("expiry_alert_days", 7))))
             except Exception:
@@ -100,11 +113,34 @@ class DataStore:
             return out
 
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(patch, dict):
+            raise ValueError("配置更新必须为 JSON 对象")
         with self._lock:
             cur = self.get_settings()
             for k in DEFAULT_SETTINGS:
-                if k in patch:
-                    cur[k] = patch[k]
+                if k not in patch:
+                    continue
+                val = patch[k]
+                if k in ("auto_reload", "ntfy_enabled"):
+                    if not isinstance(val, bool):
+                        raise ValueError(f"{k} 必须为布尔值")
+                    cur[k] = val
+                elif k in ("display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic"):
+                    if val is None:
+                        cur[k] = ""
+                    elif not isinstance(val, str):
+                        raise ValueError(f"{k} 必须为字符串")
+                    else:
+                        cur[k] = val.strip()
+                elif k in ("test_interval", "test_timeout_ms", "expiry_alert_days", "traffic_alert_pct"):
+                    if isinstance(val, bool):
+                        raise ValueError(f"{k} 必须为整数")
+                    try:
+                        cur[k] = int(val)
+                    except (TypeError, ValueError):
+                        raise ValueError(f"{k} 必须为整数")
+                else:
+                    cur[k] = val
             self.write_json(self.settings_path, cur)
             return self.get_settings()
 

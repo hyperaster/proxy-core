@@ -167,6 +167,9 @@ class MihomoSupervisor:
             with self._proc_lock:
                 self._proc = proc
                 self._started_at = spawn_time
+            # Close the spawn/publication window: a stop/restart requested while Popen was running must still terminate this child.
+            if self._stop_event.is_set() or self._restart_requested.is_set():
+                self._terminate_proc()
 
             assert proc.stdout is not None
             try:
@@ -368,7 +371,10 @@ class MihomoSupervisor:
             sub = info.get("subscriptionInfo") or {}
             if not isinstance(sub, dict):
                 continue
-            exp = int(sub.get("Expire") or 0)
+            try:
+                exp = int(sub.get("Expire") or 0)
+            except (TypeError, ValueError):
+                exp = 0
             if exp > 0:
                 days_left = (exp - now_ts) / 86400.0
                 if days_left <= 0:
@@ -389,8 +395,12 @@ class MihomoSupervisor:
                         tags="hourglass",
                         priority=3,
                     )
-            total = int(sub.get("Total") or 0)
-            used = int(sub.get("Upload") or 0) + int(sub.get("Download") or 0)
+            try:
+                total = int(sub.get("Total") or 0)
+                used = int(sub.get("Upload") or 0) + int(sub.get("Download") or 0)
+            except (TypeError, ValueError):
+                total = 0
+                used = 0
             if total > 0:
                 pct = used * 100.0 / total
                 if pct >= 95.0:
@@ -423,7 +433,10 @@ class MihomoSupervisor:
             now = time.time()
             if now - last_patrol >= 900.0:
                 last_patrol = now
-                self._patrol_providers_once()
+                try:
+                    self._patrol_providers_once()
+                except Exception as e:
+                    self._append_log("warning", f"订阅巡检异常: {e}")
 
     def get_traffic_snapshot(self) -> dict[str, int]:
         with self._traffic_lock:

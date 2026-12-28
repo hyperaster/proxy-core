@@ -10,7 +10,6 @@ import secrets
 import time
 from http.cookies import SimpleCookie
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlsplit
 
 COOKIE_NAME = "px_session"
 TOKEN_TTL_SEC = 30 * 24 * 3600
@@ -126,9 +125,6 @@ class AuthService:
             except Exception:
                 pass
 
-        qs = parse_qs(urlsplit(raw_path).query)
-        if "token" in qs and qs["token"]:
-            return qs["token"][0].strip()
         return ""
 
     def authenticate_request(self, headers: Any, raw_path: str) -> Optional[dict[str, Any]]:
@@ -138,12 +134,19 @@ class AuthService:
         return self.verify_token(tok)
 
     @staticmethod
-    def build_set_cookie(token: str) -> str:
-        return (
-            f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; "
-            f"Max-Age={TOKEN_TTL_SEC}"
-        )
+    def build_set_cookie(token: str, secure: bool = False) -> str:
+        parts = [
+            f"{COOKIE_NAME}={token}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+            f"Max-Age={TOKEN_TTL_SEC}",
+        ]
+        if secure:
+            parts.append("Secure")
+        return "; ".join(parts)
 
     @staticmethod
-    def build_clear_cookie() -> str:
-        return f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    def build_clear_cookie(secure: bool = False) -> str:
+        suffix = "; Secure" if secure else ""
+        return f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{suffix}"

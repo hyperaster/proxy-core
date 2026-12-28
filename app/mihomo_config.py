@@ -87,6 +87,28 @@ def _escape_re2_literal(name: str) -> str:
     return _REGEX_META_RE.sub(r"\\\1", name)
 
 
+_RE2_UNSUPPORTED_PATTERNS = (
+    (re.compile(r"\(\?[=!]"), "lookahead assertions"),
+    (re.compile(r"\(\?<[=!]"), "lookbehind assertions"),
+    (re.compile(r"\(\?[>|(]"), "atomic/conditional groups"),
+    (re.compile(r"\\(?:[1-9]|k<|g<|k')"), "backreferences"),
+    (re.compile(r"\(\?P="), "named backreferences"),
+    (re.compile(r"\*\+|\+\+|\?\+"), "possessive quantifiers"),
+)
+
+
+def _validate_filter_regex(pattern: str, label: str) -> None:
+    if not pattern:
+        return
+    for rx, desc in _RE2_UNSUPPORTED_PATTERNS:
+        if rx.search(pattern):
+            raise ValueError(f"{label}使用了 mihomo (RE2) 不支持的正则语法：{desc}")
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        raise ValueError(f"{label}包含正则语法错误：{e}")
+
+
 def _int_or_default(value: Any, default: int) -> int:
     if value is None:
         return default
@@ -547,6 +569,9 @@ class MihomoConfigManager:
                     if "default_target" in core_patch:
                         want_target = str(core_patch["default_target"] or "").strip()
                         valid_targets = set(KNOWN_BUILTIN_PROXIES) | set(group_names)
+                        for sp in cfg.get("proxies") or []:
+                            if isinstance(sp, dict) and sp.get("name"):
+                                valid_targets.add(str(sp["name"]))
                         if want_target not in valid_targets:
                             raise ValueError(f"无效的全局默认出口目标：{want_target}")
                     else:
@@ -615,11 +640,21 @@ class MihomoConfigManager:
             url = str(payload.get("url") or "").strip()
             if not url.startswith(("http://", "https://")):
                 raise ValueError("订阅地址必须以 http:// 或 https:// 开头")
-            interval = max(60, int(payload.get("interval") or 3600))
-            hc_in = payload.get("health_check") or {}
+            try:
+                interval = max(60, int(payload.get("interval") or 3600))
+            except (TypeError, ValueError):
+                raise ValueError("订阅更新间隔必须为整数（秒）")
+            hc_in = payload.get("health_check")
+            if hc_in is None:
+                hc_in = {}
+            if not isinstance(hc_in, dict):
+                raise ValueError("健康检查配置必须为 JSON 对象")
             hc_enable = bool(hc_in.get("enable", True))
             hc_url = str(hc_in.get("url") or "https://www.gstatic.com/generate_204").strip()
-            hc_interval = max(60, int(hc_in.get("interval") or 600))
+            try:
+                hc_interval = max(60, int(hc_in.get("interval") or 600))
+            except (TypeError, ValueError):
+                raise ValueError("健康检查间隔必须为整数（秒）")
 
             cfg = self.load()
             providers = cfg.get("proxy-providers")
@@ -652,6 +687,20 @@ class MihomoConfigManager:
                 path = f"./providers/{name}.yaml"
 
             path, new_fp = self._resolve_provider_path(path)
+            for other_name, other_item in providers.items():
+                if other_name == original_name:
+                    continue
+                other_raw_path = (
+                    str(other_item.get("path") or f"./providers/{other_name}.yaml").strip()
+                    if isinstance(other_item, dict)
+                    else f"./providers/{other_name}.yaml"
+                )
+                try:
+                    _, other_fp = self._resolve_provider_path(other_raw_path)
+                except ValueError:
+                    continue
+                if os.path.abspath(other_fp) == os.path.abspath(new_fp):
+                    raise ValueError(f"缓存路径 {path} 已被订阅「{other_name}」使用，请更换 path")
 
             if original_name is not None and original_name != name:
                 providers.pop(original_name, None)
@@ -761,9 +810,24 @@ class MihomoConfigManager:
             return old_rel
 
     def remove_provider_cache(self, raw_path: str) -> None:
-        """Remove a provider local cache file if safely inside providers/."""
+        """Remove a provider local cache file if safely inside providers/ and not referenced by another provider."""
         try:
             _, old_fp = self._resolve_provider_path(raw_path)
+            cfg = self.load()
+            providers = cfg.get("proxy-providers") if isinstance(cfg.get("proxy-providers"), dict) else {}
+            old_abs = os.path.abspath(old_fp)
+            for other_name, other_item in providers.items():
+                other_raw = (
+                    str(other_item.get("path") or f"./providers/{other_name}.yaml").strip()
+                    if isinstance(other_item, dict)
+                    else f"./providers/{other_name}.yaml"
+                )
+                try:
+                    _, other_fp = self._resolve_provider_path(other_raw)
+                except ValueError:
+                    continue
+                if os.path.abspath(other_fp) == old_abs:
+                    return
             if os.path.isfile(old_fp):
                 os.remove(old_fp)
         except (ValueError, OSError):
@@ -876,6 +940,8 @@ class MihomoConfigManager:
             name = str(payload.get("name") or "").strip()
             if not name:
                 raise ValueError("策略组名称不能为空")
+            if "," in name or any(ord(ch) < 32 for ch in name):
+                raise ValueError("策略组名称不可包含逗号或控制字符")
             gtype = str(payload.get("type") or "select").strip()
             if gtype not in ALLOWED_GROUP_TYPES:
                 raise ValueError(f"不支持的策略类型：{gtype}")
@@ -963,16 +1029,22 @@ class MihomoConfigManager:
                 exclude_str = str(payload.get("exclude_filter") or "").strip()
                 if not use_list and not extra_proxies:
                     raise ValueError("规则筛选模式需至少选择一个订阅源或静态节点")
-                if filter_str:
-                    try:
-                        re.compile(filter_str)
-                    except re.error as e:
-                        raise ValueError(f"包含正则语法错误：{e}")
-                if exclude_str:
-                    try:
-                        re.compile(exclude_str)
-                    except re.error as e:
-                        raise ValueError(f"排除正则语法错误：{e}")
+                known_providers = set((cfg.get("proxy-providers") or {}).keys()) if isinstance(cfg.get("proxy-providers"), dict) else set()
+                missing_providers = [p for p in use_list if p not in known_providers]
+                if missing_providers:
+                    raise ValueError(f"所选订阅源不存在：{', '.join(missing_providers[:5])}")
+                valid_static_targets = set(KNOWN_BUILTIN_PROXIES)
+                for sp in cfg.get("proxies") or []:
+                    if isinstance(sp, dict) and sp.get("name"):
+                        valid_static_targets.add(str(sp["name"]))
+                for grp in groups:
+                    if isinstance(grp, dict) and grp.get("name") and str(grp["name"]) not in ({name} | ({original_name} if original_name else set())):
+                        valid_static_targets.add(str(grp["name"]))
+                invalid_extras = [p for p in extra_proxies if p not in valid_static_targets]
+                if invalid_extras:
+                    raise ValueError(f"所选静态节点或策略组不存在：{', '.join(invalid_extras[:5])}")
+                _validate_filter_regex(filter_str, "包含正则")
+                _validate_filter_regex(exclude_str, "排除正则")
                 if extra_proxies:
                     new_group["proxies"] = extra_proxies
                 if use_list:
@@ -983,8 +1055,15 @@ class MihomoConfigManager:
                     new_group["exclude-filter"] = exclude_str
 
             if gtype in ("url-test", "fallback", "load-balance"):
-                new_group["url"] = str(payload.get("url") or "https://www.gstatic.com/generate_204").strip()
-                new_group["interval"] = max(30, int(payload.get("interval") or 300))
+                g_url = str(payload.get("url") or "https://www.gstatic.com/generate_204").strip()
+                if not g_url.startswith(("http://", "https://")):
+                    raise ValueError("测速地址必须以 http:// 或 https:// 开头")
+                new_group["url"] = g_url
+                try:
+                    g_interval = max(30, int(payload.get("interval") or 300))
+                except (TypeError, ValueError):
+                    raise ValueError("策略组测速间隔必须为整数（秒）")
+                new_group["interval"] = g_interval
                 if gtype == "url-test":
                     new_group["tolerance"] = max(0, _int_or_default(payload.get("tolerance"), 50))
                 if gtype == "load-balance":
