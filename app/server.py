@@ -17,7 +17,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -240,16 +240,13 @@ def create_server(
             if not user:
                 self._send_json(401, {"error": "请先登录", "setup_required": False})
                 return None
-            return user
-
-        def _require_admin(self) -> Optional[dict[str, Any]]:
-            user = self._require_auth()
-            if not user:
-                return None
             if not user.get("is_admin"):
                 self._send_json(403, {"error": "需要管理员权限"})
                 return None
             return user
+
+        def _require_admin(self) -> Optional[dict[str, Any]]:
+            return self._require_auth()
 
         def _try_reload(
             self,
@@ -400,6 +397,9 @@ def create_server(
                     if not user or not verify_password(str(user.get("password_hash") or ""), pwd):
                         self._send_json(401, {"error": "账号或密码错误"})
                         return
+                    if not user.get("is_admin"):
+                        self._send_json(403, {"error": "需要管理员权限"})
+                        return
                     tok = auth.sign_token(user)
                     pub = store.get_user_by_id(user["id"])
                     self._send_json(
@@ -410,6 +410,9 @@ def create_server(
                     return
 
                 if path == "/api/auth/logout" and method == "POST":
+                    cur_user = auth.authenticate_request(self.headers, self.path)
+                    if cur_user:
+                        store.bump_token_version(cur_user["id"])
                     self._send_json(200, {"ok": True}, {"Set-Cookie": auth.build_clear_cookie()})
                     return
 
@@ -459,7 +462,7 @@ def create_server(
                     return
 
                 # ==================== Authenticated Proxy Hub APIs ====================
-                user = self._require_auth()
+                user = self._require_admin()
                 if not user:
                     return
 
@@ -592,43 +595,7 @@ def create_server(
                             raise
                     return
 
-                # 4. Listeners CRUD
-                if path == "/api/listeners" and method == "GET":
-                    self._send_json(200, {"listeners": cfg_mgr.list_listeners()})
-                    return
-
-                if path == "/api/listeners" and method == "POST":
-                    body = self._read_json()
-                    with reload_lock:
-                        with cfg_mgr._lock:
-                            prev_raw = cfg_mgr.read_raw()
-                            saved = cfg_mgr.save_listener(body, original_port=None)
-                        reload_res = self._try_reload(prev_raw=prev_raw)
-                    self._send_json(200, {"listener": saved, "reload": reload_res})
-                    return
-
-                if path.startswith("/api/listeners/"):
-                    port_str = path[len("/api/listeners/") :].strip("/")
-                    orig_port = int(port_str)
-                    if method == "PUT":
-                        body = self._read_json()
-                        with reload_lock:
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                saved = cfg_mgr.save_listener(body, original_port=orig_port)
-                            reload_res = self._try_reload(prev_raw=prev_raw)
-                        self._send_json(200, {"listener": saved, "reload": reload_res})
-                        return
-                    if method == "DELETE":
-                        with reload_lock:
-                            with cfg_mgr._lock:
-                                prev_raw = cfg_mgr.read_raw()
-                                cfg_mgr.delete_listener(orig_port)
-                            reload_res = self._try_reload(prev_raw=prev_raw)
-                        self._send_json(200, {"deleted": True, "reload": reload_res})
-                        return
-
-                # 5. Providers CRUD + Update + Healthcheck
+                # 4. Providers CRUD + Update + Healthcheck
                 if path == "/api/providers" and method == "GET":
                     providers, nodes = _collect_all_nodes(cfg_mgr, supervisor)
                     self._send_json(200, {"providers": providers, "nodes": nodes})
@@ -663,8 +630,9 @@ def create_server(
                             with reload_lock:
                                 with cfg_mgr._lock:
                                     prev_raw = cfg_mgr.read_raw()
-                                    cfg_mgr.delete_provider(pname, provider_node_map=p_map)
+                                    old_cache_rel = cfg_mgr.delete_provider(pname, provider_node_map=p_map)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
+                                cfg_mgr.remove_provider_cache(old_cache_rel)
                             self._send_json(200, {"deleted": True, "reload": reload_res})
                             return
                     elif len(parts) == 2 and parts[1] == "update" and method == "POST":
@@ -676,7 +644,7 @@ def create_server(
                         self._send_json(200, {"ok": True, "provider": parts[0]})
                         return
 
-                # 6. Traffic / Connections / Logs
+                # 5. Traffic / Connections / Logs
                 if path == "/api/traffic" and method == "GET":
                     snap = supervisor.get_traffic_snapshot()
                     mem = supervisor.get_memory_snapshot()
@@ -712,7 +680,7 @@ def create_server(
                     self._send_json(200, {"ok": True})
                     return
 
-                # 7. Settings / Raw Config / Reload / Restart
+                # 6. Settings / Restart
                 if path == "/api/settings" and method == "GET":
                     ver = supervisor.get_version()
                     self._send_json(200, {
@@ -773,44 +741,6 @@ def create_server(
                         )
                     ui_out = store.save_settings(ui_patch) if ui_patch is not None else cur_ui
                     self._send_json(200, {"core": core_out, "ui": ui_out, "reload": reload_res})
-                    return
-
-                if path == "/api/config/raw" and method == "GET":
-                    self._send_json(200, {"raw": cfg_mgr.read_raw()})
-                    return
-
-                if path == "/api/config/raw" and method == "PUT":
-                    if not self._require_admin():
-                        return
-                    body = self._read_json()
-                    raw = str(body.get("raw") or "")
-                    need_restart = False
-                    with reload_lock:
-                        with cfg_mgr._lock:
-                            prev_raw = cfg_mgr.read_raw()
-                            prev_endpoint = cfg_mgr.get_controller_endpoint()
-                            cfg_mgr.save_raw(raw)
-                            new_endpoint = cfg_mgr.get_controller_endpoint()
-                            endpoint_changed = new_endpoint != prev_endpoint
-                        reload_res = self._try_reload(
-                            prev_raw=prev_raw,
-                            endpoint_override=prev_endpoint if endpoint_changed else None,
-                        )
-                        if endpoint_changed and reload_res.get("reloaded"):
-                            # Mihomo hot-reload does not always rebind external-controller/secret;
-                            # restart managed process if the new endpoint is not reachable.
-                            if supervisor.get_version(endpoint_override=new_endpoint) is None:
-                                if supervisor.manage_process and supervisor.binary_available():
-                                    need_restart = True
-                    if need_restart:
-                        supervisor.restart()
-                        reload_res["restarted"] = True
-                    self._send_json(200, {"saved": True, "reload": reload_res})
-                    return
-
-                if path == "/api/core/reload" and method == "POST":
-                    supervisor.reload_config()
-                    self._send_json(200, {"reloaded": True})
                     return
 
                 if path == "/api/core/restart" and method == "POST":

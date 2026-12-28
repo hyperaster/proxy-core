@@ -147,9 +147,43 @@ function ProxyHubWorkspace({
     setComposerOpen(false);
   }, []);
 
+  const confirmLeaveSettings = useCallback(async () => {
+    if (activeTab !== 'settings' || !settingsHasUnsaved) return true;
+    const ok = await confirm({
+      title: '存在未保存的系统设置',
+      message: '当前页面仍有未保存的参数改动，离开后这些改动将丢失，确认离开？',
+      confirmLabel: '放弃改动并离开',
+      danger: true,
+    });
+    if (!ok) return false;
+    setSettingsHasUnsaved(false);
+    return true;
+  }, [activeTab, settingsHasUnsaved, confirm]);
+
   useNavHistory(
     [
-      { id: 'tab', active: activeTab !== 'groups', onBack: () => setActiveTab('groups') },
+      {
+        id: 'tab',
+        active: activeTab !== 'groups',
+        onBack: () => {
+          if (activeTab === 'settings' && settingsHasUnsaved) {
+            void (async () => {
+              const canLeave = await confirmLeaveSettings();
+              if (!canLeave) {
+                // Restore the managed history entry so the browser back does not bypass the unsaved guard.
+                try {
+                  window.history.pushState({ efLayer: 'tab', efDepth: 1 }, '', '#/settings');
+                } catch {}
+                return;
+              }
+              setActiveTab('groups');
+              window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+            })();
+            return;
+          }
+          setActiveTab('groups');
+        },
+      },
       { id: 'composer', active: composerOpen, onBack: () => setComposerOpen(false) },
     ],
     routeHash,
@@ -159,20 +193,12 @@ function ProxyHubWorkspace({
   const handleSelectTab = useCallback(
     async (nextTab: TabId) => {
       if (nextTab === activeTab) return;
-      if (activeTab === 'settings' && settingsHasUnsaved) {
-        const ok = await confirm({
-          title: '存在未保存的系统设置',
-          message: '当前页面仍有未保存的参数改动，离开后这些改动将丢失，确认离开？',
-          confirmLabel: '放弃改动并离开',
-          danger: true,
-        });
-        if (!ok) return;
-        setSettingsHasUnsaved(false);
-      }
+      const canLeave = await confirmLeaveSettings();
+      if (!canLeave) return;
       setActiveTab(nextTab);
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     },
-    [activeTab, settingsHasUnsaved, confirm],
+    [activeTab, confirmLeaveSettings],
   );
 
   const openCreateGroup = (initialNodes: string[] = []) => {
@@ -199,7 +225,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.2"
+      brandVersion="V0.3.3"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -241,6 +267,7 @@ function ProxyHubWorkspace({
           providers={overview?.providers || []}
           nodes={overview?.nodes || []}
           mihomoOnline={Boolean(overview?.mihomo_online)}
+          loading={loading}
           onRefresh={loadOverview}
           onCreateGroupFromNodes={picked => {
             setActiveTab('groups');
@@ -253,6 +280,7 @@ function ProxyHubWorkspace({
         <TrafficPage
           active={activeTab === 'traffic'}
           mihomoOnline={Boolean(overview?.mihomo_online)}
+          loading={loading}
         />
       )}
 

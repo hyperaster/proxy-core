@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type {
   ConnectionItem,
@@ -19,6 +19,7 @@ import {
 interface TrafficPageProps {
   active: boolean;
   mihomoOnline: boolean;
+  loading?: boolean;
 }
 
 function fmtSpeed(bps: number): string {
@@ -45,7 +46,7 @@ function fmtSize(bytes: number): string {
   return `${v.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
 }
 
-export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
+export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPageProps) {
   const { toast } = useToast();
 
   const [up, setUp] = useState(0);
@@ -58,15 +59,23 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [pollReady, setPollReady] = useState(false);
 
   const [connSearch, setConnSearch] = useState('');
   const [connSort, setConnSort] = useState<'total' | 'down' | 'up' | 'recent'>('total');
   const [logLevel, setLogLevel] = useState('ALL');
   const [logSearch, setLogSearch] = useState('');
 
+  const inFlightRef = useRef(false);
+  const aliveRef = useRef(true);
+  const initialLoading = loading || !pollReady;
+
   const poll = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const [tr, lg] = await Promise.all([proxyApi.traffic(), proxyApi.logs(250)]);
+      if (!aliveRef.current) return;
       setUp(tr.up || 0);
       setDown(tr.down || 0);
       setUpTotal(tr.upload_total || 0);
@@ -77,17 +86,32 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
       setLogs(lg.logs || []);
       setPollError(null);
     } catch (e) {
+      if (!aliveRef.current) return;
       setPollError(e instanceof Error ? e.message : '流量遥测获取失败');
+    } finally {
+      inFlightRef.current = false;
+      if (aliveRef.current) setPollReady(true);
     }
   }, []);
 
   useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!active) return;
+    aliveRef.current = true;
     void poll();
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible') void poll();
     }, 2500);
-    return () => window.clearInterval(id);
+    return () => {
+      aliveRef.current = false;
+      window.clearInterval(id);
+    };
   }, [active, poll]);
 
   const filteredConns = useMemo(() => {
@@ -114,6 +138,18 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
       return true;
     });
   }, [logs, logLevel, logSearch]);
+
+  const renderedLogs = useMemo(() => {
+    const seen = new Map<string, number>();
+    return filteredLogs
+      .map(line => {
+        const base = `${line.time}|${line.level}|${line.payload}`;
+        const occ = seen.get(base) ?? 0;
+        seen.set(base, occ + 1);
+        return { key: `${base}|${occ}`, line };
+      })
+      .reverse();
+  }, [filteredLogs]);
 
   const handleCloseOne = async (id: string) => {
     try {
@@ -144,10 +180,10 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
         desc="实时观测 MIHOMO 上下行速率、日/月累计流量、内存占用、活跃会话命中规则与内核运行日志。"
       />
 
-      {(!mihomoOnline || pollError) && (
+      {!initialLoading && (!mihomoOnline || pollError) && (
         <div className="px-4 py-2.5 border border-[var(--warn)] bg-[var(--surface-2)] ef-mono text-[12px] text-[var(--warn)] flex items-center justify-between gap-2">
           <span>
-            ⚠ {!mihomoOnline ? 'MIHOMO 内核当前离线，连接与速率数据暂不可用。' : `遥测轮询异常：${pollError}`}
+            {!mihomoOnline ? 'MIHOMO 内核当前离线，连接与速率数据暂不可用。' : `遥测轮询异常：${pollError}`}
           </span>
           <Button size="sm" onClick={() => void poll()}>
             重试
@@ -158,43 +194,47 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="DOWNLINK // 实时下行"
-          value={fmtSpeed(down)}
+          value={initialLoading ? '...' : fmtSpeed(down)}
           tone="default"
           sub={
-            stats
-              ? `今日 ${fmtSize(stats.today_down)} · 本月 ${fmtSize(stats.month_down)}`
-              : `会话累计 ${fmtSize(downTotal)}`
+            initialLoading
+              ? '正在加载遥测数据'
+              : stats
+                ? `今日 ${fmtSize(stats.today_down)} · 本月 ${fmtSize(stats.month_down)}`
+                : `会话累计 ${fmtSize(downTotal)}`
           }
         />
         <KpiCard
           label="UPLINK // 实时上行"
-          value={fmtSpeed(up)}
+          value={initialLoading ? '...' : fmtSpeed(up)}
           tone="default"
           sub={
-            stats
-              ? `今日 ${fmtSize(stats.today_up)} · 本月 ${fmtSize(stats.month_up)}`
-              : `会话累计 ${fmtSize(upTotal)}`
+            initialLoading
+              ? '正在加载遥测数据'
+              : stats
+                ? `今日 ${fmtSize(stats.today_up)} · 本月 ${fmtSize(stats.month_up)}`
+                : `会话累计 ${fmtSize(upTotal)}`
           }
         />
         <KpiCard
           label="ACTIVE // 活跃连接"
-          value={String(connections.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(connections.length).padStart(2, '0')}
           tone="default"
-          sub={`本次启动总计 ↓${fmtSize(downTotal)} / ↑${fmtSize(upTotal)}`}
+          sub={initialLoading ? '正在加载遥测数据' : `本次启动总计 ↓${fmtSize(downTotal)} / ↑${fmtSize(upTotal)}`}
         />
         <KpiCard
           label="MEMORY // 内核内存"
-          value={memory.inuse > 0 ? fmtSize(memory.inuse) : `${logs.length} LOGS`}
+          value={initialLoading ? '...' : memory.inuse > 0 ? fmtSize(memory.inuse) : `${logs.length} LOGS`}
           tone="default"
-          sub={`日志缓冲 ${logs.length} 条 · 实时刷新中`}
+          sub={initialLoading ? '正在加载遥测数据' : `日志缓冲 ${logs.length} 条 · 实时刷新中`}
         />
       </div>
 
       <Panel
         idx="01"
         title="CONNECTIONS // 活跃连接列表"
-        tag={`${filteredConns.length} / ${connections.length}`}
-        tagTone={connections.length > 0 ? 'ok' : ''}
+        tag={initialLoading ? '...' : `${filteredConns.length} / ${connections.length}`}
+        tagTone={initialLoading ? '' : connections.length > 0 ? 'ok' : ''}
       >
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -217,73 +257,80 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
             />
           </div>
 
-            {filteredConns.length === 0 ? (
-              <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
-                {connections.length === 0 ? '当前无活跃连接。' : '当前筛选无匹配连接。'}
-              </div>
-            ) : (
-              <div className="overflow-x-auto border border-[var(--border)]">
-                <table className="w-full border-collapse text-[12px]">
-                  <thead>
-                    <tr className="bg-[var(--surface-2)] border-b border-[var(--border)] text-left ef-mono text-[11px] text-[var(--text-3)]">
-                      <th className="py-2 px-3">目标主机</th>
-                      <th className="py-2 px-3">命中规则</th>
-                      <th className="py-2 px-3">策略链路</th>
-                      <th className="py-2 px-3">来源 / 协议</th>
-                      <th className="py-2 px-3">上行 / 下行</th>
-                      <th className="py-2 px-3 text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredConns.map(c => {
-                      const host = c.metadata?.host || c.metadata?.destinationIP || '-';
-                      const port = c.metadata?.destinationPort ? `:${c.metadata.destinationPort}` : '';
-                      const ruleLabel = c.rule
-                        ? c.rulePayload
-                          ? `${c.rule}(${c.rulePayload})`
-                          : c.rule
-                        : '-';
-                      return (
-                        <tr
-                          key={c.id}
-                          className="border-b border-[var(--border)] transition-colors hover:bg-[var(--surface-2)]/60"
-                        >
-                          <td className="py-2 px-3 ef-mono font-bold text-[var(--text)] max-w-[230px] truncate">
-                            {host}
-                            {port}
-                          </td>
-                          <td
-                            className="py-2 px-3 ef-mono text-[11px] text-[var(--text-2)] max-w-[180px] truncate"
-                            title={ruleLabel}
+            <div
+              key={`conn-${connSearch}|${connSort}`}
+              className="ef-anim-fade transition-opacity duration-150"
+            >
+              {initialLoading ? (
+                <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">正在加载连接数据...</div>
+              ) : filteredConns.length === 0 ? (
+                <div className="py-8 text-center text-[12.5px] text-[var(--text-3)]">
+                  {connections.length === 0 ? '当前无活跃连接。' : '当前筛选无匹配连接。'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-[var(--border)]">
+                  <table className="w-full border-collapse text-[12px]">
+                    <thead>
+                      <tr className="bg-[var(--surface-2)] border-b border-[var(--border)] text-left ef-mono text-[11px] text-[var(--text-3)]">
+                        <th className="py-2 px-3">目标主机</th>
+                        <th className="py-2 px-3">命中规则</th>
+                        <th className="py-2 px-3">策略链路</th>
+                        <th className="py-2 px-3">来源 / 协议</th>
+                        <th className="py-2 px-3">上行 / 下行</th>
+                        <th className="py-2 px-3 text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredConns.map(c => {
+                        const host = c.metadata?.host || c.metadata?.destinationIP || '-';
+                        const port = c.metadata?.destinationPort ? `:${c.metadata.destinationPort}` : '';
+                        const ruleLabel = c.rule
+                          ? c.rulePayload
+                            ? `${c.rule}(${c.rulePayload})`
+                            : c.rule
+                          : '-';
+                        return (
+                          <tr
+                            key={c.id}
+                            className="border-b border-[var(--border)] transition-colors hover:bg-[var(--surface-2)]/60"
                           >
-                            {ruleLabel}
-                          </td>
-                          <td className="py-2 px-3 text-[var(--text-2)] max-w-[200px] truncate">
-                            {(c.chains || []).slice().reverse().join(' → ')}
-                          </td>
-                          <td className="py-2 px-3 ef-mono text-[var(--text-3)] whitespace-nowrap">
-                            {c.metadata?.sourceIP || '-'} · {(c.metadata?.network || '').toUpperCase()}{' '}
-                            {(c.metadata?.type || '').toUpperCase()}
-                          </td>
-                          <td className="py-2 px-3 ef-mono text-[var(--text-2)] whitespace-nowrap">
-                            ↑ {fmtSize(c.upload)} / ↓ {fmtSize(c.download)}
-                          </td>
-                          <td className="py-2 px-3 text-right whitespace-nowrap">
-                            <Button size="sm" variant="danger" onClick={() => void handleCloseOne(c.id)}>
-                              断开
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                            <td className="py-2 px-3 ef-mono font-bold text-[var(--text)] max-w-[230px] truncate">
+                              {host}
+                              {port}
+                            </td>
+                            <td
+                              className="py-2 px-3 ef-mono text-[11px] text-[var(--text-2)] max-w-[180px] truncate"
+                              title={ruleLabel}
+                            >
+                              {ruleLabel}
+                            </td>
+                            <td className="py-2 px-3 text-[var(--text-2)] max-w-[200px] truncate">
+                              {(c.chains || []).slice().reverse().join(' → ')}
+                            </td>
+                            <td className="py-2 px-3 ef-mono text-[var(--text-3)] whitespace-nowrap">
+                              {c.metadata?.sourceIP || '-'} · {(c.metadata?.network || '').toUpperCase()}{' '}
+                              {(c.metadata?.type || '').toUpperCase()}
+                            </td>
+                            <td className="py-2 px-3 ef-mono text-[var(--text-2)] whitespace-nowrap">
+                              ↑ {fmtSize(c.upload)} / ↓ {fmtSize(c.download)}
+                            </td>
+                            <td className="py-2 px-3 text-right whitespace-nowrap">
+                              <Button size="sm" variant="danger" onClick={() => void handleCloseOne(c.id)}>
+                                断开
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         </Panel>
 
-        <Panel idx="02" title="KERNEL LOGS // MIHOMO 运行日志" tag={`${filteredLogs.length} LINES`}>
+        <Panel idx="02" title="KERNEL LOGS // MIHOMO 运行日志" tag={initialLoading ? '...' : `${filteredLogs.length} LINES`}>
           <div className="flex flex-col gap-3">
             {/* Row 1: SearchBar (flex-1) + 清空日志 (36px) */}
             <div className="flex items-center gap-2.5 flex-wrap">
@@ -327,31 +374,33 @@ export function TrafficPage({ active, mihomoOnline }: TrafficPageProps) {
               </Button>
             </div>
 
-            <div className="p-3 border border-[var(--border-strong)] bg-[var(--surface)] ef-mono text-[11.5px] leading-relaxed max-h-[340px] overflow-y-auto flex flex-col gap-1">
-              {filteredLogs.length === 0 ? (
+            <div
+              key={`logs-${logLevel}|${logSearch}`}
+              className="ef-anim-fade transition-opacity duration-150 p-3 border border-[var(--border-strong)] bg-[var(--surface)] ef-mono text-[11.5px] leading-relaxed max-h-[340px] overflow-y-auto flex flex-col gap-1"
+            >
+              {initialLoading ? (
+                <div className="text-[var(--text-3)] py-4 text-center">正在加载内核日志...</div>
+              ) : renderedLogs.length === 0 ? (
                 <div className="text-[var(--text-3)] py-4 text-center">暂无日志记录。</div>
               ) : (
-                filteredLogs
-                  .slice()
-                  .reverse()
-                  .map((l, idx) => (
-                    <div key={`${l.time}-${idx}`} className="break-all">
-                      <span className="text-[var(--text-3)] mr-2">[{l.time}]</span>
-                      <span
-                        className={
-                          l.level === 'error'
-                            ? 'text-[var(--danger)]'
-                            : l.level === 'warning'
-                              ? 'text-[var(--warn)]'
-                              : l.level === 'debug'
-                                ? 'text-[var(--text-3)]'
-                                : 'text-[var(--text-2)]'
-                        }
-                      >
-                        {l.payload}
-                      </span>
-                    </div>
-                  ))
+                renderedLogs.map(({ key, line: l }) => (
+                  <div key={key} className="break-all">
+                    <span className="text-[var(--text-3)] mr-2">[{l.time}]</span>
+                    <span
+                      className={
+                        l.level === 'error'
+                          ? 'text-[var(--danger)]'
+                          : l.level === 'warning'
+                            ? 'text-[var(--warn)]'
+                            : l.level === 'debug'
+                              ? 'text-[var(--text-3)]'
+                              : 'text-[var(--text-2)]'
+                      }
+                    >
+                      {l.payload}
+                    </span>
+                  </div>
+                ))
               )}
             </div>
           </div>

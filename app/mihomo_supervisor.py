@@ -293,7 +293,8 @@ class MihomoSupervisor:
             return 0, 0
         for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
             try:
-                raw = open(cg_path, "r", encoding="utf-8").read().strip()
+                with open(cg_path, "r", encoding="utf-8") as f:
+                    raw = f.read().strip()
                 if raw.isdigit():
                     val = int(raw)
                     # Ignore kernel "unlimited" sentinel values (>= 1 TiB)

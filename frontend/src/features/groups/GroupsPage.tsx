@@ -53,14 +53,14 @@ function buildHostPort(li: ListenerItem, host: string): string {
 }
 
 function fmtUptime(sec: number): string {
-  if (!sec || sec <= 0) return '0s';
+  if (!sec || sec <= 0) return '0S';
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m`;
-  return `${sec}s`;
+  if (d > 0) return `${d}D ${h}H`;
+  if (h > 0) return `${h}H ${m}M`;
+  if (m > 0) return `${m}M`;
+  return `${sec}S`;
 }
 
 function reloadNotice(reload: ReloadResult | undefined, fallback: string): string {
@@ -256,6 +256,7 @@ export function GroupsPage({
   };
 
   const restarts = proc?.restarts ?? 0;
+  const initialLoading = loading && !overview;
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
@@ -273,6 +274,7 @@ export function GroupsPage({
                 variant="outline"
                 onClick={() => void handleTestAllGroups()}
                 disabled={Boolean(batchProgress) || !overview?.mihomo_online}
+                className={batchProgress ? 'ef-anim-pulse' : ''}
               >
                 {batchProgress || '▶ 全部测速'}
               </Button>
@@ -287,30 +289,32 @@ export function GroupsPage({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="GROUPS // 策略组"
-          value={String(groups.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(groups.length).padStart(2, '0')}
           tone="default"
           sub="策略分组与出站调度编排"
         />
         <KpiCard
           label="LISTENERS // 代理端口"
-          value={String(listeners.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(listeners.length).padStart(2, '0')}
           tone="default"
           sub="HTTP / SOCKS5 混合代理入口"
         />
         <KpiCard
           label="NODES // 节点池"
-          value={String(nodes.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(nodes.length).padStart(2, '0')}
           tone="default"
           sub={`来自 ${overview?.providers?.length ?? 0} 个订阅源`}
         />
         <KpiCard
           label="CORE // 内核状态"
-          value={overview?.mihomo_online ? 'ONLINE' : 'OFFLINE'}
-          tone={overview?.mihomo_online ? 'ok' : 'danger'}
+          value={initialLoading ? '...' : overview?.mihomo_online ? 'ONLINE' : 'OFFLINE'}
+          tone={initialLoading ? 'default' : overview?.mihomo_online ? 'ok' : 'danger'}
           sub={
-            overview?.mihomo_online
-              ? `UP ${fmtUptime(proc?.uptime_sec ?? 0)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''} · ${(overview.mihomo_version || 'MIHOMO').toUpperCase()}`
-              : '等待内核就绪'
+            initialLoading
+              ? '正在加载内核状态'
+              : overview?.mihomo_online
+                ? `UP ${fmtUptime(proc?.uptime_sec ?? 0)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''} · ${(overview.mihomo_version || 'MIHOMO').toUpperCase()}`
+                : '等待内核就绪'
           }
         />
       </div>
@@ -329,7 +333,6 @@ export function GroupsPage({
                 options={SORT_OPTIONS}
                 value={sortMode}
                 onChange={v => setSortMode(v as NodeSortMode)}
-                active={sortMode !== 'default'}
               />
               <button
                 type="button"
@@ -343,9 +346,18 @@ export function GroupsPage({
                 可用节点
               </button>
             </div>
-            <span className="ef-mono text-[11px] text-[var(--text-3)]">
-              {onlyUsable ? '已隐藏超时与未测速节点（始终保留当前选中节点）' : '点击节点即可在手动策略组内实时切换'}
-            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto !px-2.5"
+              disabled={sortMode === 'default' && !onlyUsable}
+              onClick={() => {
+                setSortMode('default');
+                setOnlyUsable(false);
+              }}
+            >
+              重置筛选
+            </Button>
           </div>
         )}
 
@@ -434,7 +446,7 @@ export function GroupsPage({
                         </span>
                         {activeDelay != null && activeDelay > 0 && (
                           <span
-                            className={`font-bold ${
+                            className={`font-bold transition-colors duration-200 ${
                               activeDelay < 150
                                 ? 'text-[var(--ok)]'
                                 : activeDelay < 400
@@ -456,6 +468,7 @@ export function GroupsPage({
                         size="sm"
                         onClick={() => void handleTestDelay(g)}
                         disabled={testingGroup === g.name || Boolean(batchProgress) || !overview?.mihomo_online}
+                        className={testingGroup === g.name ? 'ef-anim-pulse' : ''}
                       >
                         {testingGroup === g.name ? '测速中...' : '▶ 测速'}
                       </Button>
@@ -543,7 +556,10 @@ export function GroupsPage({
                         {rawNodes.length === 0 ? '暂无可用运行态节点。' : '当前筛选条件下无匹配节点。'}
                       </div>
                     ) : (
-                      <div className="ef-anim-fade grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <div
+                        key={`nodes-${g.name}|${sortMode}|${onlyUsable ? 'usable' : 'all'}`}
+                        className="ef-anim-fade transition-opacity duration-150 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                      >
                         {processedNodes.map(n => {
                           const isActive = n.name === g.now;
                           const canSwitch = g.type === 'select' && overview?.mihomo_online;
@@ -565,7 +581,7 @@ export function GroupsPage({
                                 {n.name}
                               </span>
                               <span
-                                className={`ef-mono text-[10.5px] shrink-0 font-bold ${
+                                className={`ef-mono text-[10.5px] shrink-0 font-bold transition-colors duration-200 ${
                                   delayVal == null
                                     ? 'text-[var(--text-3)]'
                                     : delayVal === 0

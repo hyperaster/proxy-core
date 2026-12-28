@@ -108,7 +108,7 @@ class DataStore:
             self.write_json(self.settings_path, cur)
             return self.get_settings()
 
-    # ==================== Multi-User Account Store ====================
+    # ==================== Single-Admin Account Store ====================
 
     def _load_users_raw(self) -> list[dict[str, Any]]:
         raw = self.read_json(self.users_path, [])
@@ -126,10 +126,6 @@ class DataStore:
     def count_users(self) -> int:
         with self._lock:
             return len(self._load_users_raw())
-
-    def list_users(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return [self._pub_user(u) for u in self._load_users_raw()]
 
     def get_user_by_id(self, user_id: int, include_secrets: bool = False) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -167,33 +163,22 @@ class DataStore:
             self.write_json(self.users_path, users)
             return self._pub_user(rec)
 
-    def create_user(self, username: str, password_hash: str, is_admin: bool = False) -> dict[str, Any]:
-        uname = username.strip()
-        if not uname or len(uname) > 48 or any(ch.isspace() for ch in uname):
-            raise ValueError("用户名不能为空、不可包含空格且不超过 48 个字符")
+    def bump_token_version(self, user_id: int) -> Optional[dict[str, Any]]:
+        """Increment the account token_version to revoke all previously issued tokens."""
         with self._lock:
             users = self._load_users_raw()
-            if any(str(u.get("username", "")).lower() == uname.lower() for u in users):
-                raise ValueError("该用户名已存在")
-            next_id = max((int(u.get("id", 0)) for u in users), default=0) + 1
-            rec = {
-                "id": next_id,
-                "username": uname,
-                "password_hash": password_hash,
-                "is_admin": bool(is_admin),
-                "token_version": 1,
-                "created_at": now_iso(),
-            }
-            users.append(rec)
-            self.write_json(self.users_path, users)
-            return self._pub_user(rec)
+            for u in users:
+                if int(u.get("id", -1)) == int(user_id):
+                    u["token_version"] = int(u.get("token_version", 1)) + 1
+                    self.write_json(self.users_path, users)
+                    return dict(u)
+            return None
 
     def update_user(
         self,
         user_id: int,
         username: Optional[str] = None,
         password_hash: Optional[str] = None,
-        is_admin: Optional[bool] = None,
     ) -> dict[str, Any]:
         with self._lock:
             users = self._load_users_raw()
@@ -217,34 +202,9 @@ class DataStore:
                     raise ValueError("该用户名已被占用")
                 target["username"] = uname
 
-            if is_admin is not None:
-                want_admin = bool(is_admin)
-                if target.get("is_admin") and not want_admin:
-                    admin_cnt = sum(1 for u in users if u.get("is_admin"))
-                    if admin_cnt <= 1:
-                        raise ValueError("系统至少需要保留一名管理员")
-                target["is_admin"] = want_admin
-
             if password_hash is not None:
                 target["password_hash"] = password_hash
                 target["token_version"] = int(target.get("token_version", 1)) + 1
 
             self.write_json(self.users_path, users)
             return dict(target)
-
-    def delete_user(self, user_id: int) -> None:
-        with self._lock:
-            users = self._load_users_raw()
-            target = None
-            for u in users:
-                if int(u.get("id", -1)) == int(user_id):
-                    target = u
-                    break
-            if target is None:
-                raise ValueError("账号不存在")
-            if target.get("is_admin"):
-                admin_cnt = sum(1 for u in users if u.get("is_admin"))
-                if admin_cnt <= 1:
-                    raise ValueError("系统至少需要保留一名管理员")
-            users = [u for u in users if int(u.get("id", -1)) != int(user_id)]
-            self.write_json(self.users_path, users)

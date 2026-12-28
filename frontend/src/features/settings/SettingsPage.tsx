@@ -23,14 +23,14 @@ interface SettingsPageProps {
 }
 
 function fmtUptime(sec: number): string {
-  if (!sec || sec <= 0) return '0s';
+  if (!sec || sec <= 0) return '0S';
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m`;
-  return `${sec}s`;
+  if (d > 0) return `${d}D ${h}H`;
+  if (h > 0) return `${h}H ${m}M`;
+  if (m > 0) return `${m}M`;
+  return `${sec}S`;
 }
 
 export function SettingsPage({
@@ -54,6 +54,7 @@ export function SettingsPage({
   const [fetchedGroups, setFetchedGroups] = useState<string[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingNtfy, setTestingNtfy] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
     try {
@@ -73,6 +74,8 @@ export function SettingsPage({
       }
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInitialLoading(false);
     }
   }, [toast]);
 
@@ -95,6 +98,11 @@ export function SettingsPage({
       value: 'DIRECT',
       label: 'DIRECT',
       sub: '全部直连',
+    });
+    opts.push({
+      value: 'REJECT',
+      label: 'REJECT',
+      sub: '全部拒绝',
     });
     if (core?.default_target && !opts.some(o => o.value === core.default_target)) {
       opts.unshift({
@@ -240,7 +248,7 @@ export function SettingsPage({
       <HeroBanner
         kicker="SECTOR 04 // SYSTEM & CORE CONTROL"
         title="SETTINGS // 系统设置"
-        desc="统一管理内核分流参数、外部展示地址、测速探测与 NTFY 异常巡检告警。"
+        desc="统一管理内核分流参数、外部展示地址、测速探测与 NTFY 通知推送。"
         actions={
           proc?.managed ? (
             <Button variant="outline" onClick={() => void handleRestartCore()}>
@@ -253,33 +261,47 @@ export function SettingsPage({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="CORE // 内核健康"
-          value={mihomoOnline ? 'ONLINE' : proc?.running ? 'STARTING' : 'OFFLINE'}
-          tone={mihomoOnline ? 'ok' : proc?.running ? 'default' : 'danger'}
+          value={
+            initialLoading
+              ? '...'
+              : mihomoOnline
+                ? 'ONLINE'
+                : proc?.running
+                  ? 'STARTING'
+                  : 'OFFLINE'
+          }
+          tone={initialLoading ? 'default' : mihomoOnline ? 'ok' : proc?.running ? 'default' : 'danger'}
           sub={
-            proc?.running
-              ? `PID ${proc.pid} · 运行 ${fmtUptime(proc.uptime_sec)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''}`
-              : 'MIHOMO 守护进程未运行'
+            initialLoading
+              ? '正在加载内核状态'
+              : proc?.running
+                ? `PID ${proc.pid} · 运行 ${fmtUptime(proc.uptime_sec)}${restarts > 0 ? ` · 重启 ${restarts} 次` : ''}`
+                : 'MIHOMO 守护进程未运行'
           }
         />
         <KpiCard
           label="MODE // 分流模式"
-          value={(core?.mode || 'rule').toUpperCase()}
+          value={initialLoading ? '...' : (core?.mode || 'rule').toUpperCase()}
           tone="default"
           sub={core?.cn_direct ? '中国大陆直连已启用' : '全流量按默认出口分流'}
         />
         <KpiCard
           label="PORT // 混合端口"
-          value={core?.mixed_port ?? '—'}
+          value={initialLoading ? '...' : (core?.mixed_port ?? '—')}
           tone="default"
           sub="全局 HTTP / SOCKS5 入口"
         />
         <KpiCard
           label="ALERTS // NTFY 巡检"
-          value={ui?.ntfy_enabled ? 'ACTIVE' : 'OFF'}
+          value={initialLoading ? '...' : ui?.ntfy_enabled ? 'ACTIVE' : 'OFF'}
           tone={ui?.ntfy_enabled ? 'ok' : 'default'}
           sub={settingsDirty ? '存在未保存的配置改动' : '内核崩毁 / 订阅到期 / 流量阈值'}
         />
       </div>
+
+      {initialLoading && (
+        <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载系统设置...</div>
+      )}
 
       {core && ui && (
         <>
@@ -309,7 +331,12 @@ export function SettingsPage({
 
                 <PrefRow
                   title="大陆地址直连"
-                  desc="开启后混合端口访问中国大陆地址自动直连，关闭则全部走默认出口。"
+                  desc={
+                    <>
+                      <div>开启：混合端口访问中国大陆地址自动直连</div>
+                      <div>关闭：全部流量走默认出口</div>
+                    </>
+                  }
                   control={
                     <Switch
                       checked={Boolean(core.cn_direct)}
@@ -340,19 +367,34 @@ export function SettingsPage({
 
                 <PrefRow
                   title="局域网接入"
-                  desc="允许局域网内其他终端接入本机代理端口，关闭则仅限本机访问。"
+                  desc={
+                    <>
+                      <div>开启：允许局域网内其他终端接入本机代理端口</div>
+                      <div>关闭：仅限本机访问代理端口</div>
+                    </>
+                  }
                   control={<Switch checked={core.allow_lan} onCheckedChange={v => setCore({ ...core, allow_lan: v })} />}
                 />
 
                 <PrefRow
                   title="变更自动重载"
-                  desc="保存配置后自动触发内核热重载，关闭则仅写入配置文件。"
+                  desc={
+                    <>
+                      <div>开启：保存配置后自动触发内核热重载</div>
+                      <div>关闭：仅写入配置文件</div>
+                    </>
+                  }
                   control={<Switch checked={ui.auto_reload} onCheckedChange={v => setUi({ ...ui, auto_reload: v })} />}
                 />
 
                 <PrefRow
                   title="统一延迟测试"
-                  desc="启用握手去抖后的真实延迟测算，关闭则采用单次建连耗时。"
+                  desc={
+                    <>
+                      <div>开启：启用握手去抖后的真实延迟测算</div>
+                      <div>关闭：采用单次建连耗时</div>
+                    </>
+                  }
                   control={
                     <Switch checked={core.unified_delay} onCheckedChange={v => setCore({ ...core, unified_delay: v })} />
                   }
@@ -360,7 +402,12 @@ export function SettingsPage({
 
                 <PrefRow
                   title="并发连接建连"
-                  desc="向目标域名的全部解析地址并发建连并择优通信。"
+                  desc={
+                    <>
+                      <div>开启：向目标域名的全部解析地址并发建连并择优通信</div>
+                      <div>关闭：按解析顺序建立单一连接</div>
+                    </>
+                  }
                   control={
                     <Switch
                       checked={core.tcp_concurrent}
@@ -399,6 +446,19 @@ export function SettingsPage({
                   hint="单位为秒，保存后同步至全部自动测速与容灾策略组。"
                 />
               </div>
+
+              <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
+                {settingsDirty ? (
+                  <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+                ) : (
+                  <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+                )}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
+                    {savingSettings ? '保存中...' : 'APPLY // 保存'}
+                  </Button>
+                </div>
+              </div>
             </div>
           </Panel>
 
@@ -411,8 +471,13 @@ export function SettingsPage({
           >
             <div className="flex flex-col gap-4">
               <PrefRow
-                title="启用异常告警"
-                desc="内核异常、空节点、订阅临期或流量超阈值时自动推送告警卡片。"
+                title="启用通知推送"
+                desc={
+                  <>
+                    <div>开启：内核异常、空节点、订阅临期或流量超阈值时推送告警卡片</div>
+                    <div>关闭：不推送 NTFY 通知</div>
+                  </>
+                }
                 control={
                   <Switch
                     checked={Boolean(ui.ntfy_enabled)}

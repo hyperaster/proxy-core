@@ -7,17 +7,18 @@ interface ProvidersPageProps {
   providers: ProviderItem[];
   nodes: NodeItem[];
   mihomoOnline: boolean;
+  loading?: boolean;
   onRefresh: () => Promise<void>;
   onCreateGroupFromNodes: (nodeNames: string[]) => void;
 }
 
 const REGION_PRESETS: Array<{ id: string; label: string; re: RegExp }> = [
-  { id: 'HK', label: '香港', re: /香港|港|\bHK\b|Hong\s*Kong|🇭🇰/i },
-  { id: 'TW', label: '台湾', re: /台湾|台灣|台|\bTW\b|Taiwan|🇹🇼/i },
-  { id: 'JP', label: '日本', re: /日本|日|\bJP\b|Japan|Tokyo|Osaka|🇯🇵/i },
-  { id: 'SG', label: '新加坡', re: /新加坡|狮城|坡|\bSG\b|Singapore|🇸🇬/i },
-  { id: 'US', label: '美国', re: /美国|美國|美|\bUS\b|United\s*States|America|🇺🇸/i },
-  { id: 'EU', label: '欧洲', re: /欧洲|英国|德国|法国|荷兰|瑞士|\bUK\b|\bGB\b|\bDE\b|\bFR\b|\bNL\b|Europe|🇬🇧|🇩🇪|🇫🇷|🇳🇱/i },
+  { id: 'HK', label: '香港', re: /香港|港|\bHK\b|Hong\s*Kong|\u{1F1ED}\u{1F1F0}/iu },
+  { id: 'TW', label: '台湾', re: /台湾|台灣|台|\bTW\b|Taiwan|\u{1F1F9}\u{1F1FC}/iu },
+  { id: 'JP', label: '日本', re: /日本|日|\bJP\b|Japan|Tokyo|Osaka|\u{1F1EF}\u{1F1F5}/iu },
+  { id: 'SG', label: '新加坡', re: /新加坡|狮城|坡|\bSG\b|Singapore|\u{1F1F8}\u{1F1EC}/iu },
+  { id: 'US', label: '美国', re: /美国|美國|美|\bUS\b|United\s*States|America|\u{1F1FA}\u{1F1F8}/iu },
+  { id: 'EU', label: '欧洲', re: /欧洲|英国|德国|法国|荷兰|瑞士|\bUK\b|\bGB\b|\bDE\b|\bFR\b|\bNL\b|Europe|\u{1F1EC}\u{1F1E7}|\u{1F1E9}\u{1F1EA}|\u{1F1EB}\u{1F1F7}|\u{1F1F3}\u{1F1F1}/iu },
 ];
 
 function fmtBytes(n?: number): string {
@@ -54,6 +55,7 @@ export function ProvidersPage({
   providers,
   nodes,
   mihomoOnline,
+  loading = false,
   onRefresh,
   onCreateGroupFromNodes,
 }: ProvidersPageProps) {
@@ -67,6 +69,9 @@ export function ProvidersPage({
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [localNodeDelays, setLocalNodeDelays] = useState<Record<string, number>>({});
+
+  const initialLoading = loading && providers.length === 0 && nodes.length === 0;
+  const filterActive = Boolean(search.trim()) || providerFilter !== 'ALL' || regionFilter !== 'ALL';
 
   useEffect(() => {
     const liveSet = new Set(nodes.map(n => n.name));
@@ -249,7 +254,7 @@ export function ProvidersPage({
                   setPicked([]);
                 }}
               >
-                用已选 {picked.length} 个节点建组
+                + 用已选 {picked.length} 个节点建组
               </Button>
             )}
             <Button variant="accent" onClick={openCreate}>
@@ -262,19 +267,19 @@ export function ProvidersPage({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="PROVIDERS // 订阅源"
-          value={String(providers.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(providers.length).padStart(2, '0')}
           tone="default"
           sub="远程节点订阅"
         />
         <KpiCard
           label="TOTAL NODES // 总节点"
-          value={String(nodes.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(nodes.length).padStart(2, '0')}
           tone="default"
           sub="当前已加载全部节点"
         />
         <KpiCard
           label="FILTERED // 当前筛选"
-          value={String(filteredNodes.length).padStart(2, '0')}
+          value={initialLoading ? '...' : String(filteredNodes.length).padStart(2, '0')}
           tone="default"
           sub="满足搜索与地区条件的节点"
         />
@@ -289,10 +294,12 @@ export function ProvidersPage({
       <Panel
         idx="01"
         title="SUBSCRIPTIONS // 订阅源管理"
-        tag={`${providers.length} SOURCES`}
-        tagTone={providers.length > 0 ? 'ok' : ''}
+        tag={initialLoading ? '...' : `${providers.length} SOURCES`}
+        tagTone={initialLoading ? '' : providers.length > 0 ? 'ok' : ''}
       >
-          {providers.length === 0 ? (
+          {initialLoading ? (
+            <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">正在加载订阅源...</div>
+          ) : providers.length === 0 ? (
             <div className="py-10 flex flex-col items-center gap-3 text-center">
               <div className="text-[14px] font-bold text-[var(--text)]">暂无订阅源</div>
               <div className="text-[12.5px] text-[var(--text-3)]">
@@ -346,6 +353,7 @@ export function ProvidersPage({
                           size="sm"
                           onClick={() => void handleRefreshProvider(p.name)}
                           disabled={busyProvider === p.name || !mihomoOnline}
+                          className={busyProvider === p.name ? 'ef-anim-pulse' : ''}
                         >
                           {busyProvider === p.name ? '处理中...' : '↻ 更新订阅'}
                         </Button>
@@ -353,6 +361,7 @@ export function ProvidersPage({
                           size="sm"
                           onClick={() => void handleHealthcheck(p.name)}
                           disabled={busyProvider === p.name || !mihomoOnline}
+                          className={busyProvider === p.name ? 'ef-anim-pulse' : ''}
                         >
                           ▶ 全量测速
                         </Button>
@@ -404,8 +413,8 @@ export function ProvidersPage({
         <Panel
           idx="02"
           title="NODE POOL // 节点池与快速建组"
-          tag={`${filteredNodes.length} NODES`}
-          tagTone={filteredNodes.length > 0 ? 'ok' : ''}
+          tag={initialLoading ? '...' : `${filteredNodes.length} NODES`}
+          tagTone={initialLoading ? '' : filteredNodes.length > 0 ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
             {/* Row 1: SearchBar (flex-1) + provider OptionGroup (36px) */}
@@ -428,7 +437,7 @@ export function ProvidersPage({
               )}
             </div>
 
-            {/* Row 2: Region filters (32px) + selection actions (32px) */}
+            {/* Row 2: Region filters (32px) + 重置筛选 flush-right */}
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <OptionGroup
                 size="sm"
@@ -439,8 +448,23 @@ export function ProvidersPage({
                   ...REGION_PRESETS.map(r => ({ value: r.id, label: r.label })),
                 ]}
               />
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-auto !px-2.5"
+                disabled={!filterActive}
+                onClick={() => {
+                  setSearch('');
+                  setProviderFilter('ALL');
+                  setRegionFilter('ALL');
+                }}
+              >
+                重置筛选
+              </Button>
+            </div>
 
-              <div className="flex items-center gap-2 flex-wrap ml-auto">
+            {(filteredNodes.length > 0 || picked.length > 0) && (
+              <div className="flex items-center justify-end gap-2 flex-wrap">
                 {filteredNodes.length > 0 && (
                   <Button size="sm" onClick={handlePickAllFiltered}>
                     全选当前结果 ({filteredNodes.length})
@@ -459,88 +483,97 @@ export function ProvidersPage({
                         setPicked([]);
                       }}
                     >
-                      将所选 {picked.length} 个节点创建为策略组
+                      + 将所选 {picked.length} 个节点创建为策略组
                     </Button>
                   </>
                 )}
               </div>
-            </div>
+            )}
 
-            {filteredNodes.length === 0 ? (
-              <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">
-                {nodes.length === 0 ? (
-                  '暂无节点数据，请先添加并更新订阅源。'
-                ) : (
-                  <span>当前筛选条件下无匹配节点。</span>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-                {filteredNodes.map(n => {
-                  const isPicked = picked.includes(n.name);
-                  const effectiveDelay =
-                    Object.prototype.hasOwnProperty.call(localNodeDelays, n.name)
-                      ? localNodeDelays[n.name]
-                      : n.delay;
-                  return (
-                    <div
-                      key={`${n.provider}-${n.name}`}
-                      className={`px-3 py-2 border flex items-center justify-between gap-2 transition-colors ${
-                        isPicked
-                          ? 'border-[var(--accent-ui)] bg-[var(--accent-dim)]'
-                          : 'border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--border-strong)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => togglePick(n.name)}
-                        className="ef-pressable flex items-center gap-2 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
-                      >
-                        <span
-                          className={`w-4 h-4 shrink-0 border grid place-items-center ef-mono text-[11px] font-extrabold ${
-                            isPicked
-                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
-                              : 'border-[var(--border-strong)] bg-[var(--surface)]'
-                          }`}
-                        >
-                          {isPicked ? '✓' : ''}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-[12.5px] font-bold text-[var(--text)] truncate">{n.name}</div>
-                          <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
-                            {n.provider === 'static' ? 'STATIC' : n.provider} · {(n.type || 'PROXY').toUpperCase()}
-                          </div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!mihomoOnline || testingNode === n.name}
-                        onClick={() => void handleTestSingleNode(n.name)}
-                        className={`ef-pressable ef-mono text-[11px] font-bold px-2 py-1 border border-[var(--border)] bg-[var(--surface)] cursor-pointer shrink-0 hover:border-[var(--accent-ui)] ${
-                          effectiveDelay == null
-                            ? 'text-[var(--text-2)]'
-                            : effectiveDelay === 0
-                              ? 'text-[var(--danger)]'
-                              : effectiveDelay < 150
-                                ? 'text-[var(--ok)]'
-                                : effectiveDelay < 400
-                                  ? 'text-[var(--warn)]'
-                                  : 'text-[var(--danger)]'
+            <div
+              key={`nodes-${search}|${providerFilter}|${regionFilter}|${initialLoading ? 'loading' : 'ready'}`}
+              className="ef-anim-fade transition-opacity duration-150"
+            >
+              {initialLoading ? (
+                <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">正在加载节点数据...</div>
+              ) : filteredNodes.length === 0 ? (
+                <div className="py-10 text-center text-[12.5px] text-[var(--text-3)]">
+                  {nodes.length === 0 ? (
+                    '暂无节点数据，请先添加并更新订阅源。'
+                  ) : (
+                    <span>当前筛选条件下无匹配节点。</span>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                  {filteredNodes.map(n => {
+                    const isPicked = picked.includes(n.name);
+                    const effectiveDelay =
+                      Object.prototype.hasOwnProperty.call(localNodeDelays, n.name)
+                        ? localNodeDelays[n.name]
+                        : n.delay;
+                    return (
+                      <div
+                        key={`${n.provider}-${n.name}`}
+                        className={`px-3 py-2 border flex items-center justify-between gap-2 transition-colors ${
+                          isPicked
+                            ? 'border-[var(--accent-ui)] bg-[var(--accent-dim)]'
+                            : 'border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--border-strong)]'
                         }`}
                       >
-                        {testingNode === n.name
-                          ? '...'
-                          : effectiveDelay == null
-                            ? '测速'
-                            : effectiveDelay === 0
-                              ? '超时'
-                              : `${effectiveDelay} MS`}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                        <button
+                          type="button"
+                          onClick={() => togglePick(n.name)}
+                          className="ef-pressable flex items-center gap-2 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                        >
+                          <span
+                            className={`w-4 h-4 shrink-0 border grid place-items-center ef-mono text-[11px] font-extrabold ${
+                              isPicked
+                                ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                                : 'border-[var(--border-strong)] bg-[var(--surface)]'
+                            }`}
+                          >
+                            {isPicked ? '✓' : ''}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-bold text-[var(--text)] truncate">{n.name}</div>
+                            <div className="ef-mono text-[10.5px] text-[var(--text-3)]">
+                              {n.provider === 'static' ? 'STATIC' : n.provider} · {(n.type || 'PROXY').toUpperCase()}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!mihomoOnline || testingNode === n.name}
+                          onClick={() => void handleTestSingleNode(n.name)}
+                          className={`ef-pressable ef-mono text-[11px] font-bold px-2 py-1 border border-[var(--border)] bg-[var(--surface)] cursor-pointer shrink-0 hover:border-[var(--accent-ui)] transition-colors duration-200 ${
+                            testingNode === n.name ? 'ef-anim-pulse' : ''
+                          } ${
+                            effectiveDelay == null
+                              ? 'text-[var(--text-2)]'
+                              : effectiveDelay === 0
+                                ? 'text-[var(--danger)]'
+                                : effectiveDelay < 150
+                                  ? 'text-[var(--ok)]'
+                                  : effectiveDelay < 400
+                                    ? 'text-[var(--warn)]'
+                                    : 'text-[var(--danger)]'
+                          }`}
+                        >
+                          {testingNode === n.name
+                            ? '...'
+                            : effectiveDelay == null
+                              ? '测速'
+                              : effectiveDelay === 0
+                                ? '超时'
+                                : `${effectiveDelay} MS`}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </Panel>
 

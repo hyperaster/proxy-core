@@ -2,12 +2,26 @@
 """NTFY push notification helper for PROXY HUB alerts."""
 from __future__ import annotations
 
+import base64
 import re
 import urllib.error
 import urllib.request
 from typing import Any
 
 _TOPIC_RE = re.compile(r"^[A-Za-z0-9_.\-/]{1,128}$")
+
+
+def _encode_title(title: str) -> str:
+    """Encode a title header without RFC-2047 line folding (Go net/http rejects folded newlines)."""
+    text = str(title or "")
+    if not text:
+        return "PROXY HUB"
+    try:
+        text.encode("ascii")
+        return text
+    except UnicodeEncodeError:
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        return f"=?UTF-8?B?{encoded}?="
 
 
 def validate_topic(topic: str) -> str:
@@ -28,18 +42,11 @@ def _normalize_base(url: str) -> str:
 
 def _post_once(url: str, title: str, message: str, token: str, tags: str, priority: int) -> None:
     headers = {
-        "Title": title.encode("utf-8").decode("latin-1", "ignore") or "PROXY HUB",
+        "Title": _encode_title(title),
         "Priority": str(max(1, min(5, int(priority)))),
         "Content-Type": "text/plain; charset=utf-8",
         "User-Agent": "proxy-hub-ntfy/1.0",
     }
-    # Use UTF-8 RFC 2047 or X-Title if non-ASCII; ntfy supports UTF-8 Title via bytes header or fallback in body
-    try:
-        title.encode("ascii")
-        headers["Title"] = title
-    except UnicodeEncodeError:
-        import email.header
-        headers["Title"] = email.header.Header(title, "utf-8").encode()
     if tags:
         headers["Tags"] = tags
     if token:

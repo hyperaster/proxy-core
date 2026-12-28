@@ -20,6 +20,7 @@ interface GroupComposerModalProps {
 
 interface ListenerDraft {
   id: string;
+  type: ListenerItem['type'];
   name: string;
   autoName: boolean;
   port: string;
@@ -128,12 +129,13 @@ export function GroupComposerModal({
       setUseProviders(curEdit.use || []);
       setFilterExpr(curEdit.selection_mode === 'filter' ? curEdit.filter || '' : '');
       setExcludeExpr(curEdit.exclude_filter || '');
-      setTolerance(String(curEdit.tolerance || 50));
+      setTolerance(String(curEdit.tolerance ?? 50));
       setStrategy(curEdit.strategy || 'consistent-hashing');
       setCnDirect(Boolean(curEdit.cn_direct));
       setListeners(
         (curEdit.listeners || []).map((li, idx) => ({
           id: `li-${idx}-${li.port}`,
+          type: li.type || 'mixed',
           name: li.name,
           autoName:
             !li.name ||
@@ -199,8 +201,9 @@ export function GroupComposerModal({
       return { matched: [] as NodeItem[], error: e instanceof Error ? e.message : String(e) };
     }
     const provSet = new Set(useProviders);
+    if (provSet.size === 0) return { matched: [] as NodeItem[], error: '' };
     const matched = nodes.filter(n => {
-      if (provSet.size > 0 && !provSet.has(n.provider)) return false;
+      if (!provSet.has(n.provider)) return false;
       if (incRe && !incRe.test(n.name)) return false;
       if (excRe && excRe.test(n.name)) return false;
       return true;
@@ -224,6 +227,7 @@ export function GroupComposerModal({
       ...prev,
       {
         id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'mixed',
         name: `mixed-${groupSlug}-${nextPort}`,
         autoName: true,
         port: String(nextPort),
@@ -242,7 +246,7 @@ export function GroupComposerModal({
         const next = { ...item, ...patch };
         if (next.autoName && patch.port !== undefined) {
           const groupSlug = name.trim() || 'group';
-          next.name = `mixed-${groupSlug}-${next.port || '0'}`;
+          next.name = `${next.type}-${groupSlug}-${next.port || '0'}`;
         }
         return next;
       }),
@@ -286,7 +290,7 @@ export function GroupComposerModal({
         toast(`代理端口无效：${d.port}`);
         return;
       }
-      const baseName = d.autoName || !d.name.trim() ? `mixed-${trimmedName}-${portNum}` : d.name.trim();
+      const baseName = d.autoName || !d.name.trim() ? `${d.type}-${trimmedName}-${portNum}` : d.name.trim();
       let finalName = baseName;
       let seq = 2;
       while (usedListenerNames.has(finalName)) {
@@ -296,7 +300,7 @@ export function GroupComposerModal({
       usedListenerNames.add(finalName);
       compiledListeners.push({
         name: finalName,
-        type: 'mixed',
+        type: d.type,
         port: portNum,
         listen: d.listen.trim() || '0.0.0.0',
         proxy: trimmedName,
@@ -304,6 +308,9 @@ export function GroupComposerModal({
         users: d.authUser.trim() ? [{ username: d.authUser.trim(), password: d.authPass }] : [],
       });
     }
+
+    const toleranceNum = tolerance.trim() === '' ? 50 : Number(tolerance);
+    const parsedTolerance = Number.isFinite(toleranceNum) ? Math.max(0, Math.floor(toleranceNum)) : 50;
 
     setSaving(true);
     try {
@@ -318,7 +325,7 @@ export function GroupComposerModal({
         exclude_filter: selectionMode === 'filter' ? excludeExpr.trim() : '',
         url: globalTestUrl || 'https://www.gstatic.com/generate_204',
         interval: globalTestInterval || 300,
-        tolerance: Number(tolerance) || 50,
+        tolerance: parsedTolerance,
         strategy: groupType === 'load-balance' ? strategy : undefined,
         cn_direct: cnDirect,
         listeners: compiledListeners,
@@ -383,6 +390,7 @@ export function GroupComposerModal({
           <div className="flex flex-col gap-1.5">
             <label className="text-[12.5px] font-bold text-[var(--text)]">调度策略</label>
             <OptionGroup
+              size="md"
               value={groupType}
               onChange={v => setGroupType(v as typeof groupType)}
               options={[
@@ -476,7 +484,7 @@ export function GroupComposerModal({
           </div>
 
           {selectionMode === 'manual' ? (
-            <div className="ef-anim-fade p-3.5 flex flex-col gap-3">
+            <div className="ef-anim-fade transition-opacity duration-150 p-3.5 flex flex-col gap-3">
               {/* Search + Provider filter */}
               <div className="flex flex-wrap items-center gap-2">
                 <SearchBar
@@ -504,7 +512,7 @@ export function GroupComposerModal({
                       key={r}
                       type="button"
                       onClick={() => setNodeSearch(prev => (prev === r ? '' : r))}
-                      className={`ef-pressable px-2 py-0.5 text-[11.5px] font-bold border cursor-pointer ${
+                      className={`ef-pressable inline-flex items-center justify-center h-[32px] px-2.5 text-[12px] font-bold border cursor-pointer ${
                         nodeSearch === r
                           ? 'ef-active-accent bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
                           : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border)] hover:border-[var(--accent-ui)]'
@@ -583,7 +591,10 @@ export function GroupComposerModal({
               </div>
 
               {/* Node grid */}
-              <div className="max-h-[260px] overflow-y-auto border border-[var(--border)] bg-[var(--surface)] p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <div
+                key={`nodes-${nodeSearch}|${providerFilter}`}
+                className="ef-anim-fade transition-opacity duration-150 max-h-[260px] overflow-y-auto border border-[var(--border)] bg-[var(--surface)] p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+              >
                 {selectableNodes.length === 0 ? (
                   <div className="col-span-full py-8 text-center text-[12.5px] text-[var(--text-3)]">
                     {nodes.length === 0
@@ -624,13 +635,13 @@ export function GroupComposerModal({
                           )}
                           {node.delay != null && node.delay > 0 && (
                             <span
-                              className={
+                              className={`transition-colors duration-200 ${
                                 node.delay < 150
                                   ? 'text-[var(--ok)] font-bold'
                                   : node.delay < 400
                                     ? 'text-[var(--warn)] font-bold'
                                     : 'text-[var(--danger)] font-bold'
-                              }
+                              }`}
                             >
                               {node.delay} MS
                             </span>
@@ -643,7 +654,7 @@ export function GroupComposerModal({
               </div>
             </div>
           ) : (
-            <div className="ef-anim-fade p-3.5 flex flex-col gap-3">
+            <div className="ef-anim-fade transition-opacity duration-150 p-3.5 flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12.5px] font-bold text-[var(--text)]">引用订阅源</span>
                 <div className="flex flex-wrap gap-2">
@@ -702,30 +713,35 @@ export function GroupComposerModal({
                   hint="匹配该正则的节点将从策略组中排除（默认区分大小写）。"
                 />
               </div>
-              {regexPreview.error ? (
-                <div className="ef-telemetry err">正则语法错误：{regexPreview.error}</div>
-              ) : (
-                <div className="p-2.5 border border-[var(--border)] bg-[var(--surface)] text-[12px]">
-                  <div className="ef-mono text-[11px] font-bold text-[var(--ok)] mb-1.5">
-                    LIVE MATCH // 当前命中 {regexPreview.matched.length} 个节点
+              <div
+                key={`preview-${useProviders.join(',')}|${filterExpr}|${excludeExpr}`}
+                className="ef-anim-fade transition-opacity duration-150"
+              >
+                {regexPreview.error ? (
+                  <div className="ef-telemetry err">正则语法错误：{regexPreview.error}</div>
+                ) : (
+                  <div className="p-2.5 border border-[var(--border)] bg-[var(--surface)] text-[12px]">
+                    <div className="ef-mono text-[11px] font-bold text-[var(--ok)] mb-1.5">
+                      LIVE MATCH // 当前命中 {regexPreview.matched.length} 个节点
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-[110px] overflow-y-auto">
+                      {regexPreview.matched.slice(0, 40).map(n => (
+                        <span
+                          key={`${n.provider}-${n.name}`}
+                          className="px-1.5 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] text-[11.5px] text-[var(--text-2)]"
+                        >
+                          {n.name}
+                        </span>
+                      ))}
+                      {regexPreview.matched.length > 40 && (
+                        <span className="ef-mono text-[11px] text-[var(--text-3)]">
+                          ...其余 {regexPreview.matched.length - 40} 个
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-[110px] overflow-y-auto">
-                    {regexPreview.matched.slice(0, 40).map(n => (
-                      <span
-                        key={`${n.provider}-${n.name}`}
-                        className="px-1.5 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] text-[11.5px] text-[var(--text-2)]"
-                      >
-                        {n.name}
-                      </span>
-                    ))}
-                    {regexPreview.matched.length > 40 && (
-                      <span className="ef-mono text-[11px] text-[var(--text-3)]">
-                        ...其余 {regexPreview.matched.length - 40} 个
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -760,14 +776,18 @@ export function GroupComposerModal({
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap min-w-0">
                       <span className="ef-mono text-[10.5px] font-extrabold px-2 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] shrink-0">
-                        HTTP / SOCKS5
+                        {li.type === 'mixed' ? 'HTTP / SOCKS5' : li.type === 'socks' ? 'SOCKS5' : 'HTTP'}
                       </span>
-                      <span className="ef-mono text-[11px] font-bold text-[var(--ok)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] truncate max-w-full">
-                        {formatProxyUrl('http', effectiveHost, li.port, li.authUser, li.authPass)}
-                      </span>
-                      <span className="ef-mono text-[11px] font-bold text-[var(--text-2)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] truncate max-w-full">
-                        {formatProxyUrl('socks5', effectiveHost, li.port, li.authUser, li.authPass)}
-                      </span>
+                      {(li.type === 'mixed' || li.type === 'http') && (
+                        <span className="ef-mono text-[11px] font-bold text-[var(--ok)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] truncate max-w-full">
+                          {formatProxyUrl('http', effectiveHost, li.port, li.authUser, li.authPass)}
+                        </span>
+                      )}
+                      {(li.type === 'mixed' || li.type === 'socks') && (
+                        <span className="ef-mono text-[11px] font-bold text-[var(--text-2)] px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border)] truncate max-w-full">
+                          {formatProxyUrl('socks5', effectiveHost, li.port, li.authUser, li.authPass)}
+                        </span>
+                      )}
                     </div>
                     <Button size="sm" variant="danger" onClick={() => removeListenerDraft(li.id)}>
                       移除端口

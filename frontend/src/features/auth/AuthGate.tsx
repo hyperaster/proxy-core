@@ -44,7 +44,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
 
   return (
     <div className="ef-anim-fade fixed inset-0 z-[250] bg-[var(--bg)] grid place-items-center p-5 overflow-y-auto">
-      <div className="w-full max-w-[430px] bg-[var(--surface)] border border-[var(--border-strong)] border-t-4 border-t-[var(--accent-ui)] shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
+      <div className="ef-anim-modal w-full max-w-[430px] bg-[var(--surface)] border border-[var(--border-strong)] border-t-4 border-t-[var(--accent-ui)] shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
         <div className="ef-prts-mask relative px-6 py-5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border-b border-[var(--panel-head-border)] overflow-hidden">
           <div className="relative z-[1] flex items-center gap-3.5">
             <img

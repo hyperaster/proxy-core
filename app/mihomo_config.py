@@ -87,6 +87,17 @@ def _escape_re2_literal(name: str) -> str:
     return _REGEX_META_RE.sub(r"\\\1", name)
 
 
+def _int_or_default(value: Any, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, str) and not value.strip():
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def build_exact_filter(node_names: list[str]) -> str:
     escaped = [_escape_re2_literal(name) for name in node_names if name]
     if not escaped:
@@ -535,7 +546,7 @@ class MihomoConfigManager:
                     )
                     if "default_target" in core_patch:
                         want_target = str(core_patch["default_target"] or "").strip()
-                        valid_targets = {"DIRECT"} | set(group_names)
+                        valid_targets = set(KNOWN_BUILTIN_PROXIES) | set(group_names)
                         if want_target not in valid_targets:
                             raise ValueError(f"无效的全局默认出口目标：{want_target}")
                     else:
@@ -693,7 +704,7 @@ class MihomoConfigManager:
         self,
         name: str,
         provider_node_map: Optional[dict[str, set[str]]] = None,
-    ) -> None:
+    ) -> str:
         with self._lock:
             cfg = self.load()
             providers = cfg.get("proxy-providers")
@@ -741,18 +752,22 @@ class MihomoConfigManager:
 
             self.save_dict(cfg)
 
-            # Remove local cache file if safely inside providers/
+            # Return the cache path; caller removes it only after hot reload succeeds
             old_rel = (
                 str(old_item.get("path") or f"./providers/{name}.yaml").strip()
                 if isinstance(old_item, dict)
                 else f"./providers/{name}.yaml"
             )
-            try:
-                _, old_fp = self._resolve_provider_path(old_rel)
-                if os.path.isfile(old_fp):
-                    os.remove(old_fp)
-            except (ValueError, OSError):
-                pass
+            return old_rel
+
+    def remove_provider_cache(self, raw_path: str) -> None:
+        """Remove a provider local cache file if safely inside providers/."""
+        try:
+            _, old_fp = self._resolve_provider_path(raw_path)
+            if os.path.isfile(old_fp):
+                os.remove(old_fp)
+        except (ValueError, OSError):
+            pass
 
     def list_listeners(self) -> list[dict[str, Any]]:
         cfg = self.load()
@@ -843,7 +858,7 @@ class MihomoConfigManager:
                 "exclude_filter": exclude_str,
                 "url": str(g.get("url") or "https://www.gstatic.com/generate_204"),
                 "interval": int(g.get("interval") or 300),
-                "tolerance": int(g.get("tolerance") or 50),
+                "tolerance": _int_or_default(g.get("tolerance"), 50),
                 "strategy": str(g.get("strategy") or "consistent-hashing"),
                 "cn_direct": cn_direct,
                 "listeners": bound,
@@ -971,7 +986,7 @@ class MihomoConfigManager:
                 new_group["url"] = str(payload.get("url") or "https://www.gstatic.com/generate_204").strip()
                 new_group["interval"] = max(30, int(payload.get("interval") or 300))
                 if gtype == "url-test":
-                    new_group["tolerance"] = max(0, int(payload.get("tolerance") or 50))
+                    new_group["tolerance"] = max(0, _int_or_default(payload.get("tolerance"), 50))
                 if gtype == "load-balance":
                     new_group["strategy"] = str(payload.get("strategy") or "consistent-hashing").strip()
 
@@ -1022,26 +1037,45 @@ class MihomoConfigManager:
                 old_names.add(original_name)
 
             # Sync bound listeners if provided in payload
-            has_bound_listeners = False
             if "listeners" in payload and isinstance(payload["listeners"], list):
                 existing_listeners = cfg.get("listeners")
                 if not isinstance(existing_listeners, list):
                     existing_listeners = []
+                old_listener_types: dict[tuple[int, str], str] = {}
+                for old_li in existing_listeners:
+                    if not isinstance(old_li, dict):
+                        continue
+                    if _listener_group_name(old_li, cfg) not in old_names:
+                        continue
+                    old_port = int(old_li.get("port") or 0)
+                    old_type = str(old_li.get("type") or "mixed").strip().lower()
+                    if old_type not in ALLOWED_LISTENER_TYPES:
+                        old_type = "mixed"
+                    old_listener_types[(old_port, str(old_li.get("name") or "").strip())] = old_type
+                    old_listener_types[(old_port, "")] = old_type
                 # Keep listeners belonging to other groups (checking both `proxy` and `rule`)
                 kept = [
                     copy.deepcopy(li)
                     for li in existing_listeners
                     if isinstance(li, dict) and _listener_group_name(li, cfg) not in old_names
                 ]
-                for idx, li in enumerate(payload["listeners"]):
+                for li in payload["listeners"]:
                     if not isinstance(li, dict):
                         continue
-                    ltype = str(li.get("type") or "mixed").strip().lower()
-                    if ltype not in ALLOWED_LISTENER_TYPES:
-                        raise ValueError(f"不支持的入站协议：{ltype}")
                     port = int(li.get("port") or 0)
                     if port < 1 or port > 65535:
                         raise ValueError(f"入站端口无效：{port}")
+                    raw_type = li.get("type")
+                    if raw_type is None or not str(raw_type).strip():
+                        raw_name = str(li.get("name") or "").strip()
+                        ltype = old_listener_types.get(
+                            (port, raw_name),
+                            old_listener_types.get((port, ""), "mixed"),
+                        )
+                    else:
+                        ltype = str(raw_type).strip().lower()
+                    if ltype not in ALLOWED_LISTENER_TYPES:
+                        raise ValueError(f"不支持的入站协议：{ltype}")
                     listen = str(li.get("listen") or "0.0.0.0").strip() or "0.0.0.0"
                     lname = str(li.get("name") or f"{ltype}-{name}-{port}").strip()
                     rec: dict[str, Any] = {
@@ -1066,12 +1100,10 @@ class MihomoConfigManager:
                     if users_clean:
                         rec["users"] = users_clean
                     kept.append(rec)
-                    has_bound_listeners = True
                 cfg["listeners"] = kept
             else:
                 for li in cfg.get("listeners") or []:
                     if isinstance(li, dict) and _listener_group_name(li, cfg) in old_names:
-                        has_bound_listeners = True
                         if cn_direct:
                             li["rule"] = target_sr
                             li.pop("proxy", None)
@@ -1079,7 +1111,7 @@ class MihomoConfigManager:
                             li["proxy"] = name
                             li.pop("rule", None)
 
-            if cn_direct and has_bound_listeners:
+            if cn_direct:
                 sub_rules[target_sr] = [
                     "GEOIP,LAN,DIRECT,no-resolve",
                     "GEOIP,CN,DIRECT",
@@ -1172,101 +1204,4 @@ class MihomoConfigManager:
                 else:
                     cfg.pop("sub-rules", None)
 
-            self.save_dict(cfg)
-
-    def save_listener(self, payload: dict[str, Any], original_port: Optional[int] = None) -> dict[str, Any]:
-        with self._lock:
-            ltype = str(payload.get("type") or "mixed").strip().lower()
-            if ltype not in ALLOWED_LISTENER_TYPES:
-                raise ValueError(f"不支持的入站协议：{ltype}")
-            port = int(payload.get("port") or 0)
-            if port < 1 or port > 65535:
-                raise ValueError("端口号必须在 1-65535 之间")
-            proxy = str(payload.get("proxy") or "").strip()
-            if not proxy:
-                raise ValueError("必须选择绑定的目标策略组")
-            listen = str(payload.get("listen") or "0.0.0.0").strip() or "0.0.0.0"
-            name = str(payload.get("name") or f"{ltype}-{proxy}-{port}").strip()
-
-            cfg = self.load()
-            valid_targets = set(KNOWN_BUILTIN_PROXIES) | {
-                str(g["name"])
-                for g in (cfg.get("proxy-groups") or [])
-                if isinstance(g, dict) and g.get("name")
-            }
-            if proxy not in valid_targets:
-                raise ValueError(f"目标策略组「{proxy}」不存在")
-
-            listeners = cfg.get("listeners")
-            if not isinstance(listeners, list):
-                listeners = []
-                cfg["listeners"] = listeners
-
-            sub_rules = cfg.get("sub-rules")
-            expected_sr = _cn_sub_rule_name(proxy)
-            use_sub_rule = isinstance(sub_rules, dict) and expected_sr in sub_rules
-
-            rec: dict[str, Any] = {
-                "name": name,
-                "type": ltype,
-                "port": port,
-                "listen": listen,
-            }
-            if use_sub_rule:
-                rec["rule"] = expected_sr
-            else:
-                rec["proxy"] = proxy
-            if ltype in ("socks", "mixed"):
-                rec["udp"] = bool(payload.get("udp", True))
-            users_clean = []
-            for u in payload.get("users") or []:
-                if isinstance(u, dict) and str(u.get("username") or "").strip():
-                    users_clean.append({
-                        "username": str(u["username"]).strip(),
-                        "password": str(u.get("password") or ""),
-                    })
-            if users_clean:
-                rec["users"] = users_clean
-
-            if original_port is not None:
-                replaced = False
-                for i, li in enumerate(listeners):
-                    if isinstance(li, dict) and int(li.get("port") or 0) == int(original_port):
-                        listeners[i] = rec
-                        replaced = True
-                        break
-                if not replaced:
-                    raise ValueError(f"未找到端口 {original_port} 对应的入站规则")
-            else:
-                listeners.append(rec)
-
-            self.save_dict(cfg)
-            return {**rec, "proxy": proxy}
-
-    def delete_listener(self, port: int) -> None:
-        with self._lock:
-            cfg = self.load()
-            listeners = cfg.get("listeners") or []
-            removed_rules: set[str] = set()
-            new_list = []
-            for li in listeners:
-                if isinstance(li, dict) and int(li.get("port") or 0) == int(port):
-                    rname = str(li.get("rule") or "").strip()
-                    if rname.startswith("cn-direct-"):
-                        removed_rules.add(rname)
-                else:
-                    new_list.append(li)
-            if len(new_list) == len(listeners):
-                raise ValueError("未找到指定端口的入站规则")
-            cfg["listeners"] = new_list
-            if removed_rules and isinstance(cfg.get("sub-rules"), dict):
-                still_used = {
-                    str(li.get("rule") or "").strip()
-                    for li in new_list
-                    if isinstance(li, dict) and li.get("rule")
-                }
-                for rname in removed_rules - still_used:
-                    cfg["sub-rules"].pop(rname, None)
-                if not cfg["sub-rules"]:
-                    cfg.pop("sub-rules", None)
             self.save_dict(cfg)

@@ -1,7 +1,6 @@
 import type {
   AuthMeResponse,
   CoreSettings,
-  ListenerItem,
   LogLine,
   OverviewResponse,
   ProcessStatus,
@@ -106,19 +105,6 @@ export const proxyApi = {
       body: JSON.stringify({ name: nodeName }),
     }),
 
-  createListener: (payload: Partial<ListenerItem>) =>
-    req<{ listener: ListenerItem; reload: ReloadResult }>('/api/listeners', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateListener: (originalPort: number, payload: Partial<ListenerItem>) =>
-    req<{ listener: ListenerItem; reload: ReloadResult }>(`/api/listeners/${originalPort}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  deleteListener: (port: number) =>
-    req<{ deleted: boolean; reload: ReloadResult }>(`/api/listeners/${port}`, { method: 'DELETE' }),
-
   createProvider: (payload: Partial<ProviderItem>) =>
     req<{ provider: ProviderItem; reload: ReloadResult }>('/api/providers', {
       method: 'POST',
@@ -161,12 +147,6 @@ export const proxyApi = {
     req<{ ok: boolean; message?: string }>('/api/settings/test-ntfy', {
       method: 'POST',
       body: JSON.stringify(draft || {}),
-    }),
-  getRawConfig: () => req<{ raw: string }>('/api/config/raw'),
-  saveRawConfig: (raw: string) =>
-    req<{ saved: boolean; reload: ReloadResult }>('/api/config/raw', {
-      method: 'PUT',
-      body: JSON.stringify({ raw }),
     }),
   restartCore: () => req<{ restarting: boolean }>('/api/core/restart', { method: 'POST' }),
 };
