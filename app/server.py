@@ -19,7 +19,7 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.3.6"
+APP_VERSION = "0.3.7"
 NTFY_TOKEN_MASK = "********"
 
 _UI_STR_KEYS = (

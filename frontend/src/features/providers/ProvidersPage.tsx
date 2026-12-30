@@ -339,7 +339,7 @@ export function ProvidersPage({
       <HeroBanner
         kicker="SECTOR 02 // SUBSCRIPTION & NODE POOL"
         title="PROVIDERS // 节点订阅池"
-        desc="管理远程代理订阅源并观测流量配额与到期时间；支持按地区筛选并一键全选节点建组。"
+        desc="管理远程代理订阅源并观测流量配额与到期时间；支持按地区筛选并批量选择节点建组。"
         actions={
           <>
             {picked.length > 0 && (
@@ -383,7 +383,7 @@ export function ProvidersPage({
           label="PICKED // 待建组勾选"
           value={String(picked.length).padStart(2, '0')}
           tone="default"
-          sub="勾选后可一键创建群组"
+          sub="勾选后可快速创建策略组"
         />
       </div>
 
@@ -400,7 +400,7 @@ export function ProvidersPage({
               <div className="text-[14px] font-bold text-[var(--danger)]">订阅状态加载失败</div>
               <div className="text-[12.5px] text-[var(--text-3)] max-w-[520px] break-words">{loadError}</div>
               <Button variant="accent" onClick={() => void onRefresh()}>
-                ↻ 重试加载
+                ↻ 重试
               </Button>
             </div>
           ) : (
@@ -696,7 +696,7 @@ export function ProvidersPage({
         size="md"
         dismissOnBackdrop={false}
         kicker={editing ? 'PROVIDER // EDIT' : 'PROVIDER // ADD'}
-        title={editing ? `编辑订阅源 · ${editing.name}` : '添加远程订阅源'}
+        title={editing ? `PROVIDER // 编辑订阅源 · ${editing.name}` : 'PROVIDER // 添加订阅源'}
         footer={
           <div className="flex items-center justify-end gap-2 w-full">
             <Button onClick={closeProviderModal} disabled={saving}>

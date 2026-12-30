@@ -359,7 +359,7 @@ export function SettingsPage({
         />
         <KpiCard
           label="ALERTS // NTFY 巡检"
-          value={initialLoading ? '...' : ui?.ntfy_enabled ? 'ACTIVE' : 'OFF'}
+          value={initialLoading ? '...' : ui?.ntfy_enabled ? 'ENABLED' : 'OFF'}
           tone={ui?.ntfy_enabled ? 'ok' : 'default'}
           sub={settingsDirty ? '存在未保存的配置改动' : '内核崩毁 / 订阅到期 / 流量阈值'}
         />

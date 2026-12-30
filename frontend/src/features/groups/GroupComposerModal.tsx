@@ -471,8 +471,8 @@ export function GroupComposerModal({
       onClose={handleClose}
       size="lg"
       dismissOnBackdrop={false}
-      kicker={editingGroup ? 'GROUP CONFIG // EDIT' : 'GROUP CONFIG // CREATE'}
-      title={editingGroup ? `参数配置 · ${editingGroup.name}` : '新建策略组与代理端口'}
+      kicker="GROUP CONFIGURATION"
+      title={editingGroup ? `GROUP // 编辑策略组 · ${editingGroup.name}` : 'GROUP // 新建策略组'}
       footer={
         <div className="flex items-center justify-between gap-2 w-full flex-wrap">
           <span className="ef-mono text-[11px] text-[var(--text-3)]">
@@ -666,7 +666,7 @@ export function GroupComposerModal({
                       size="sm"
                       onClick={() => setSelectedNodes(prev => prev.filter(n => knownNodeSet.has(n)))}
                     >
-                      一键移除失效节点
+                      移除失效节点
                     </Button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">

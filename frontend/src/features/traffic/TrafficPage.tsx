@@ -195,7 +195,7 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
             {!mihomoOnline ? 'MIHOMO 内核当前离线，连接与速率数据暂不可用。' : `遥测轮询异常：${pollError}`}
           </span>
           <Button size="sm" onClick={() => void poll()}>
-            重试
+            ↻ 重试
           </Button>
         </div>
       )}

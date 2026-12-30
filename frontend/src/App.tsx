@@ -62,7 +62,7 @@ class ProxyErrorBoundary extends Component<
             </div>
             <div className="flex items-center gap-2 pt-1">
               <Button variant="accent" onClick={() => window.location.reload()}>
-                ↻ 刷新重载控制台
+                ↻ 重新加载
               </Button>
               <Button
                 onClick={() => {
@@ -253,7 +253,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.6"
+      brandVersion="V0.3.7"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}

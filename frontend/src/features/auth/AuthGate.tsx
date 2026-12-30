@@ -127,7 +127,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
           )}
           {err && <div className="ef-telemetry err">{err}</div>}
           <Button type="submit" variant="accent" disabled={busy} className="w-full">
-            {mode === 'setup' ? '完成初始化并进入 // INITIALIZE' : '授权接入 // LOGIN'}
+            {busy ? '提交中...' : mode === 'setup' ? 'INITIALIZE // 完成初始化' : 'LOGIN // 登录系统'}
           </Button>
         </form>
       </div>
