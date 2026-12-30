@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { NodeItem, ProviderItem, ReloadResult } from '../../api/types';
 import { Button, Field, HeroBanner, KpiCard, Modal, OptionGroup, Panel, SearchBar, Switch, useDialog, useToast } from '../../components/endfield';
@@ -57,6 +57,22 @@ function reloadNotice(reload: ReloadResult | undefined, fallback: string): strin
   return fallback;
 }
 
+function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function parsePositiveInterval(raw: string, fallback: number): number | null {
+  const trimmed = raw.trim();
+  const num = trimmed === '' ? fallback : Number(trimmed);
+  if (!Number.isInteger(num) || num < 60) return null;
+  return num;
+}
+
 export function ProvidersPage({
   providers,
   nodes,
@@ -77,20 +93,38 @@ export function ProvidersPage({
   const [picked, setPicked] = useState<string[]>([]);
   const [busyProviders, setBusyProviders] = useState<Set<string>>(new Set());
   const [testingNodes, setTestingNodes] = useState<Set<string>>(new Set());
-  const markProviderBusy = (name: string, busy: boolean) =>
+  const busyProvidersRef = useRef<Set<string>>(new Set());
+  const testingNodesRef = useRef<Set<string>>(new Set());
+  const markProviderBusy = (name: string, busy: boolean): boolean => {
+    if (busy) {
+      if (busyProvidersRef.current.has(name)) return false;
+      busyProvidersRef.current.add(name);
+    } else {
+      busyProvidersRef.current.delete(name);
+    }
     setBusyProviders(prev => {
       const next = new Set(prev);
       if (busy) next.add(name);
       else next.delete(name);
       return next;
     });
-  const markNodeBusy = (name: string, busy: boolean) =>
+    return true;
+  };
+  const markNodeBusy = (name: string, busy: boolean): boolean => {
+    if (busy) {
+      if (testingNodesRef.current.has(name)) return false;
+      testingNodesRef.current.add(name);
+    } else {
+      testingNodesRef.current.delete(name);
+    }
     setTestingNodes(prev => {
       const next = new Set(prev);
       if (busy) next.add(name);
       else next.delete(name);
       return next;
     });
+    return true;
+  };
   const [localNodeDelays, setLocalNodeDelays] = useState<Record<string, number>>({});
 
   const initialLoading = loading && providers.length === 0 && nodes.length === 0;
@@ -158,20 +192,46 @@ export function ProvidersPage({
   };
 
   const handleSaveProvider = async () => {
-    if (!pName.trim() || !pUrl.trim()) {
-      toast('请填写订阅名称与订阅地址');
+    const nameTrim = pName.trim();
+    const urlTrim = pUrl.trim();
+    if (!nameTrim || /\s/.test(nameTrim) || /[\\/]/.test(nameTrim)) {
+      toast('订阅标识不能为空且不可包含空格或斜杠');
+      return;
+    }
+    if (!isHttpUrl(urlTrim)) {
+      toast('订阅链接必须以 http:// 或 https:// 开头且格式有效');
+      return;
+    }
+    const intervalNum = parsePositiveInterval(pInterval, 3600);
+    if (intervalNum === null) {
+      toast('订阅更新间隔必须为不小于 60 的整数（秒）');
+      return;
+    }
+    const hcUrlRaw = hcUrl.trim() || 'https://www.gstatic.com/generate_204';
+    const hcUrlTrim = hcEnable
+      ? hcUrlRaw
+      : isHttpUrl(hcUrlRaw)
+        ? hcUrlRaw
+        : 'https://www.gstatic.com/generate_204';
+    if (hcEnable && !isHttpUrl(hcUrlTrim)) {
+      toast('健康检查探测地址必须以 http:// 或 https:// 开头且格式有效');
+      return;
+    }
+    const hcIntervalNum = parsePositiveInterval(hcInterval, 600);
+    if (hcEnable && hcIntervalNum === null) {
+      toast('健康检查间隔必须为不小于 60 的整数（秒）');
       return;
     }
     setSaving(true);
     try {
       const payload = {
-        name: pName.trim(),
-        url: pUrl.trim(),
-        interval: Number(pInterval) || 3600,
+        name: nameTrim,
+        url: urlTrim,
+        interval: intervalNum,
         health_check: {
           enable: hcEnable,
-          url: hcUrl.trim() || 'https://www.gstatic.com/generate_204',
-          interval: Number(hcInterval) || 600,
+          url: hcUrlTrim,
+          interval: hcIntervalNum ?? 600,
         },
       };
       if (editing) {
@@ -208,7 +268,7 @@ export function ProvidersPage({
   };
 
   const handleRefreshProvider = async (name: string) => {
-    markProviderBusy(name, true);
+    if (!markProviderBusy(name, true)) return;
     try {
       await proxyApi.refreshProvider(name);
       await onRefresh();
@@ -221,7 +281,7 @@ export function ProvidersPage({
   };
 
   const handleHealthcheck = async (name: string) => {
-    markProviderBusy(name, true);
+    if (!markProviderBusy(name, true)) return;
     try {
       await proxyApi.healthcheckProvider(name);
       setLocalNodeDelays({});
@@ -235,7 +295,7 @@ export function ProvidersPage({
   };
 
   const handleTestSingleNode = async (name: string) => {
-    markNodeBusy(name, true);
+    if (!markNodeBusy(name, true)) return;
     try {
       const res = await proxyApi.testNodeDelay(name);
       const isTimeout = Boolean(res.timeout) || !res.delay || res.delay <= 0;
@@ -267,6 +327,11 @@ export function ProvidersPage({
   const handlePickAllFiltered = () => {
     const names = filteredNodes.map(n => n.name);
     setPicked(prev => Array.from(new Set([...prev, ...names])));
+  };
+
+  const closeProviderModal = () => {
+    if (saving) return;
+    setModalOpen(false);
   };
 
   return (
@@ -361,7 +426,7 @@ export function ProvidersPage({
                     key={p.name}
                     className="ef-chamfer-card relative bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col transition-[border-color,transform] duration-150 hover:border-[var(--accent-ui)] hover:-translate-y-0.5 min-w-0"
                   >
-                    <div className="ef-prts-mask relative px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex items-start justify-between gap-2 overflow-hidden">
+                    <div className="ef-prts-mask relative px-4 py-3 bg-[var(--surface-2)] border-b border-[var(--border)] flex flex-col sm:flex-row sm:items-start justify-between gap-2 overflow-hidden">
                       <div className="relative z-[1] min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[15px] font-extrabold text-[var(--text)]">{p.name}</span>
@@ -387,7 +452,7 @@ export function ProvidersPage({
                           {p.updated_at ? ` · 更新于 ${p.updated_at.slice(0, 19).replace('T', ' ')}` : ''}
                         </div>
                       </div>
-                      <div className="relative z-[1] flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                      <div className="relative z-[1] flex items-center gap-1.5 shrink-0 flex-wrap justify-start sm:justify-end max-w-full">
                         <Button
                           size="sm"
                           onClick={() => void handleRefreshProvider(p.name)}
@@ -404,10 +469,15 @@ export function ProvidersPage({
                         >
                           ▶ 全量测速
                         </Button>
-                        <Button size="sm" onClick={() => openEdit(p)}>
+                        <Button size="sm" onClick={() => openEdit(p)} disabled={busyProviders.has(p.name)}>
                           编辑
                         </Button>
-                        <Button size="sm" variant="danger" onClick={() => void handleDeleteProvider(p)}>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void handleDeleteProvider(p)}
+                          disabled={busyProviders.has(p.name)}
+                        >
                           删除
                         </Button>
                       </div>
@@ -622,14 +692,14 @@ export function ProvidersPage({
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={closeProviderModal}
         size="md"
         dismissOnBackdrop={false}
         kicker={editing ? 'PROVIDER // EDIT' : 'PROVIDER // ADD'}
         title={editing ? `编辑订阅源 · ${editing.name}` : '添加远程订阅源'}
         footer={
           <div className="flex items-center justify-end gap-2 w-full">
-            <Button onClick={() => setModalOpen(false)} disabled={saving}>
+            <Button onClick={closeProviderModal} disabled={saving}>
               取消
             </Button>
             <Button variant="accent" onClick={() => void handleSaveProvider()} disabled={saving}>
@@ -648,9 +718,10 @@ export function ProvidersPage({
           />
           <Field
             label="订阅链接"
+            passwordToggle
             value={pUrl}
             onChange={e => setPUrl(e.target.value)}
-            hint="完整的 HTTP 或 HTTPS 订阅地址。"
+            hint="完整的 HTTP 或 HTTPS 订阅地址（默认保密显示，可点击「显示」查看）。"
             required
           />
           <Field

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { CoreSettings, ProcessStatus, UiSettings } from '../../api/types';
 import {
@@ -22,6 +22,19 @@ interface SettingsPageProps {
   liveProcess?: ProcessStatus | null;
   onRefreshOverview: () => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
+}
+
+const NTFY_TOKEN_MASK = '********';
+
+function normalizeUiSettings(next: UiSettings): { ui: UiSettings; rawToken: string | null } {
+  const token = next.ntfy_token || '';
+  if (!token || token === NTFY_TOKEN_MASK) {
+    return {
+      ui: { ...next, ntfy_token: token === NTFY_TOKEN_MASK ? NTFY_TOKEN_MASK : '' },
+      rawToken: null,
+    };
+  }
+  return { ui: { ...next, ntfy_token: NTFY_TOKEN_MASK }, rawToken: token };
 }
 
 function fmtUptime(sec: number): string {
@@ -59,18 +72,31 @@ export function SettingsPage({
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingNtfy, setTestingNtfy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
+  const rawTokenRef = useRef<string | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     try {
       const st = await proxyApi.getSettings();
+      const normalizedUi = normalizeUiSettings(st.ui);
       setCore(st.core);
       setSavedCore(st.core);
       setMixedPortDraft(String(st.core.mixed_port));
       setTestIntervalDraft(String(st.ui.test_interval || 300));
       setExpiryDaysDraft(String(st.ui.expiry_alert_days ?? 7));
       setTrafficPctDraft(String(st.ui.traffic_alert_pct ?? 85));
-      setUi(st.ui);
-      setSavedUi(st.ui);
+      rawTokenRef.current = normalizedUi.rawToken;
+      setUi(normalizedUi.ui);
+      setSavedUi(normalizedUi.ui);
       setProc(st.process);
       setMihomoOnline(Boolean(st.mihomo_online));
       if (Array.isArray(st.group_names)) {
@@ -180,25 +206,38 @@ export function SettingsPage({
       toast('流量告警阈值必须为 50-99 之间的整数（%）');
       return;
     }
+    if (ui.ntfy_enabled && !ui.ntfy_topic.trim()) {
+      toast('启用 NTFY 通知前请填写推送目标话题');
+      return;
+    }
+    if (ui.ntfy_enabled && !ui.ntfy_host.trim() && !ui.ntfy_base.trim()) {
+      toast('启用 NTFY 通知前请至少填写一个服务地址（内网直连或公网备用）');
+      return;
+    }
     setSavingSettings(true);
     try {
       const { log_level: _omitLogLevel, ...coreRest } = core;
       const nextCorePayload: Partial<CoreSettings> = { ...coreRest, mixed_port: portNum };
+      const outgoingToken =
+        ui.ntfy_token === NTFY_TOKEN_MASK ? (rawTokenRef.current ?? NTFY_TOKEN_MASK) : ui.ntfy_token;
       const nextUiPayload: UiSettings = {
         ...ui,
+        ntfy_token: outgoingToken,
         test_interval: ivNum,
         expiry_alert_days: expDays,
         traffic_alert_pct: trPct,
       };
       const res = await proxyApi.saveSettings({ core: nextCorePayload, ui: nextUiPayload });
+      const normalizedUi = normalizeUiSettings(res.ui);
       setCore(res.core);
       setSavedCore(res.core);
       setMixedPortDraft(String(res.core.mixed_port));
       setTestIntervalDraft(String(res.ui.test_interval || 300));
       setExpiryDaysDraft(String(res.ui.expiry_alert_days ?? 7));
       setTrafficPctDraft(String(res.ui.traffic_alert_pct ?? 85));
-      setUi(res.ui);
-      setSavedUi(res.ui);
+      rawTokenRef.current = normalizedUi.rawToken;
+      setUi(normalizedUi.ui);
+      setSavedUi(normalizedUi.ui);
       if (res.reload && !res.reload.reloaded && res.reload.error) {
         toast(`参数已保存，但热重载失败：${res.reload.error}`);
       } else if (res.reload?.reason === 'auto_reload_disabled') {
@@ -218,13 +257,23 @@ export function SettingsPage({
 
   const handleTestNtfy = async () => {
     if (!ui) return;
+    if (!ui.ntfy_topic.trim()) {
+      toast('请填写推送目标话题');
+      return;
+    }
+    if (!ui.ntfy_host.trim() && !ui.ntfy_base.trim()) {
+      toast('请至少填写一个服务地址（内网直连或公网备用）');
+      return;
+    }
+    const tokenForTest =
+      ui.ntfy_token === NTFY_TOKEN_MASK ? (rawTokenRef.current ?? NTFY_TOKEN_MASK) : ui.ntfy_token;
     setTestingNtfy(true);
     try {
       const res = await proxyApi.testNtfy({
         ntfy_enabled: true,
         ntfy_host: ui.ntfy_host,
         ntfy_base: ui.ntfy_base,
-        ntfy_token: ui.ntfy_token,
+        ntfy_token: tokenForTest,
         ntfy_topic: ui.ntfy_topic,
       });
       toast(res.message || '测试通知已发送');
@@ -248,7 +297,11 @@ export function SettingsPage({
     try {
       await proxyApi.restartCore();
       toast('已下发内核重启指令');
-      window.setTimeout(() => void Promise.all([loadAll(), onRefreshOverview()]), 2000);
+      if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = window.setTimeout(() => {
+        restartTimerRef.current = null;
+        void Promise.all([loadAll(), onRefreshOverview()]);
+      }, 2000);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
@@ -525,7 +578,7 @@ export function SettingsPage({
                   passwordToggle
                   value={ui.ntfy_token}
                   onChange={e => setUi({ ...ui, ntfy_token: e.target.value })}
-                  hint="服务端启用访问控制时填写。"
+                  hint="服务端启用访问控制时填写。已配置的令牌以 ******** 掩码显示，未改动保存时保留原值；如需更换请清空后输入新令牌，清空保存将移除鉴权。"
                 />
                 <Field
                   label="到期预警天数"
@@ -553,7 +606,11 @@ export function SettingsPage({
                   <Button
                     variant="outline"
                     onClick={() => void handleTestNtfy()}
-                    disabled={testingNtfy || !ui.ntfy_topic.trim()}
+                    disabled={
+                      testingNtfy ||
+                      !ui.ntfy_topic.trim() ||
+                      (!ui.ntfy_host.trim() && !ui.ntfy_base.trim())
+                    }
                   >
                     {testingNtfy ? '发送中...' : '发送测试通知'}
                   </Button>

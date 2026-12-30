@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import ipaddress
 import mimetypes
 import os
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +19,117 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.3.5"
+APP_VERSION = "0.3.6"
+NTFY_TOKEN_MASK = "********"
+
+_UI_STR_KEYS = (
+    "display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic",
+)
+_UI_BOOL_KEYS = ("auto_reload", "ntfy_enabled")
+_UI_INT_KEYS = ("test_interval", "test_timeout_ms", "expiry_alert_days", "traffic_alert_pct")
+_CORE_BOOL_KEYS = ("allow_lan", "ipv6", "unified_delay", "tcp_concurrent", "cn_direct")
+_CORE_STR_KEYS = ("bind_address", "mode", "log_level", "default_target")
+_BLOCKED_HOSTS = {
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+}
+_BLOCKED_IPS = {
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("192.0.0.192"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+
+
+def _validate_external_url(value: str, label: str, allow_bare_host: bool = False) -> None:
+    """Reject non-HTTP schemes and obvious cloud-metadata/link-local SSRF targets."""
+    raw = str(value or "").strip()
+    if not raw:
+        return
+    candidate = raw
+    if "://" not in candidate:
+        if not allow_bare_host:
+            raise ValueError(f"{label}必须以 http:// 或 https:// 开头")
+        candidate = "https://" + candidate
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+    except ValueError:
+        raise ValueError(f"{label}格式无效")
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"{label}必须以 http:// 或 https:// 开头")
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise ValueError(f"{label}格式无效")
+    if host in _BLOCKED_HOSTS:
+        raise ValueError(f"{label}不允许指向云元数据地址")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+        try:
+            addr = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            pass
+    if addr is not None:
+        probe = getattr(addr, "ipv4_mapped", None) or addr
+        if (
+            probe in _BLOCKED_IPS
+            or probe.is_link_local
+            or probe.is_unspecified
+            or probe.is_multicast
+        ):
+            raise ValueError(f"{label}不允许指向云元数据、链路本地或通配地址")
+
+
+def _mask_ui_settings(ui: dict[str, Any]) -> dict[str, Any]:
+    out = dict(ui)
+    if out.get("ntfy_token"):
+        out["ntfy_token"] = NTFY_TOKEN_MASK
+    return out
+
+
+def _validate_ui_patch(ui_patch: dict[str, Any]) -> None:
+    for key in _UI_BOOL_KEYS:
+        if key in ui_patch and not isinstance(ui_patch[key], bool):
+            raise ValueError(f"{key} 必须为布尔值")
+    for key in _UI_INT_KEYS:
+        if key in ui_patch:
+            val = ui_patch[key]
+            if isinstance(val, bool):
+                raise ValueError(f"{key} 必须为整数")
+            try:
+                int(val)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 必须为整数")
+    for key in _UI_STR_KEYS:
+        if key in ui_patch and ui_patch[key] is not None and not isinstance(ui_patch[key], str):
+            raise ValueError(f"{key} 必须为字符串")
+    if "ntfy_topic" in ui_patch:
+        ntfy.validate_topic(str(ui_patch.get("ntfy_topic") or ""))
+    for key in ("ntfy_host", "ntfy_base"):
+        if key in ui_patch:
+            _validate_external_url(str(ui_patch.get(key) or ""), "NTFY 地址", allow_bare_host=True)
+    if ui_patch.get("test_url"):
+        _validate_external_url(str(ui_patch["test_url"]), "测速地址")
+
+
+def _validate_core_patch(core_patch: dict[str, Any]) -> None:
+    for key in _CORE_BOOL_KEYS:
+        if key in core_patch and not isinstance(core_patch[key], bool):
+            raise ValueError(f"{key} 必须为布尔值")
+    if "mixed_port" in core_patch and isinstance(core_patch["mixed_port"], bool):
+        raise ValueError("mixed_port 必须为整数")
+    for key in _CORE_STR_KEYS:
+        if key in core_patch and core_patch[key] is not None and not isinstance(core_patch[key], str):
+            raise ValueError(f"{key} 必须为字符串")
+
+
+def _validate_provider_urls(payload: dict[str, Any]) -> None:
+    _validate_external_url(str(payload.get("url") or ""), "订阅地址")
+    health_check = payload.get("health_check")
+    if isinstance(health_check, dict) and health_check.get("url"):
+        _validate_external_url(str(health_check["url"]), "健康检查地址")
 
 
 class ProxyHubHTTPServer(ThreadingHTTPServer):
@@ -39,7 +151,10 @@ def _merge_runtime_groups(
         rt_nodes: list[dict[str, Any]] = []
         if isinstance(rt, dict):
             now_node = str(rt.get("now") or "")
-            for node_name in rt.get("all") or []:
+            all_nodes = rt.get("all")
+            if not isinstance(all_nodes, list):
+                all_nodes = []
+            for node_name in all_nodes:
                 ninfo = runtime_proxies.get(node_name) if isinstance(runtime_proxies, dict) else None
                 if not isinstance(ninfo, dict):
                     ninfo = prov_lookup.get(str(node_name))
@@ -51,7 +166,10 @@ def _merge_runtime_groups(
                     if isinstance(hist, list) and hist:
                         last = hist[-1]
                         if isinstance(last, dict) and "delay" in last:
-                            delay = int(last["delay"])
+                            try:
+                                delay = int(last["delay"])
+                            except (TypeError, ValueError):
+                                delay = None
                 rt_nodes.append({
                     "name": str(node_name),
                     "type": ntype,
@@ -76,7 +194,10 @@ def _build_provider_nodes_lookup(
             for info in provs.values():
                 if not isinstance(info, dict):
                     continue
-                for p in info.get("proxies") or []:
+                proxies = info.get("proxies")
+                if not isinstance(proxies, list):
+                    continue
+                for p in proxies:
                     if isinstance(p, dict) and p.get("name"):
                         lookup[str(p["name"])] = p
     except MihomoError:
@@ -111,8 +232,12 @@ def _collect_all_nodes(
         sub_info: dict[str, Any] = {}
         if isinstance(rp, dict):
             updated_at = str(rp.get("updatedAt") or "")
-            sub_info = rp.get("subscriptionInfo") or {}
-            for item in rp.get("proxies") or []:
+            raw_sub = rp.get("subscriptionInfo") or {}
+            sub_info = raw_sub if isinstance(raw_sub, dict) else {}
+            rp_proxies = rp.get("proxies")
+            if not isinstance(rp_proxies, list):
+                rp_proxies = []
+            for item in rp_proxies:
                 if not isinstance(item, dict) or not item.get("name"):
                     continue
                 nname = str(item["name"])
@@ -122,7 +247,10 @@ def _collect_all_nodes(
                 if isinstance(hist, list) and hist:
                     last = hist[-1]
                     if isinstance(last, dict) and "delay" in last:
-                        delay = int(last["delay"])
+                        try:
+                            delay = int(last["delay"])
+                        except (TypeError, ValueError):
+                            delay = None
                 rec = {
                     "name": nname,
                     "provider": pname,
@@ -172,6 +300,38 @@ def _collect_all_nodes(
                 })
 
     return providers_out, nodes_out
+
+
+def _enrich_group_for_response(
+    group: dict[str, Any],
+    supervisor: MihomoSupervisor,
+) -> dict[str, Any]:
+    rt_proxies: dict[str, Any] = {}
+    prov_lookup: dict[str, dict[str, Any]] = {}
+    try:
+        p_resp = supervisor.get_proxies()
+        if isinstance(p_resp, dict) and isinstance(p_resp.get("proxies"), dict):
+            rt_proxies = p_resp["proxies"]
+        prov_lookup = _build_provider_nodes_lookup(supervisor)
+    except MihomoError:
+        pass
+    return _merge_runtime_groups([group], rt_proxies, prov_lookup)[0]
+
+
+def _enrich_provider_for_response(
+    saved: dict[str, Any],
+    cfg_mgr: MihomoConfigManager,
+    supervisor: MihomoSupervisor,
+) -> dict[str, Any]:
+    fallback = {**saved, "node_count": 0, "updated_at": "", "subscription_info": {}}
+    try:
+        providers, _ = _collect_all_nodes(cfg_mgr, supervisor)
+        for item in providers:
+            if item.get("name") == saved.get("name"):
+                return item
+    except Exception:
+        pass
+    return fallback
 
 
 def create_server(
@@ -226,7 +386,8 @@ def create_server(
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(raw)
+            if self.command != "HEAD":
+                self.wfile.write(raw)
 
         def _send_bytes(self, status: int, body: bytes, ctype: str, cache: str = "no-cache") -> None:
             self.send_response(status)
@@ -236,6 +397,57 @@ def create_server(
             self._maybe_close_unread()
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_method_not_allowed(self, allow: str) -> None:
+            self._send_json(405, {"error": "Method not allowed"}, {"Allow": allow})
+
+        @staticmethod
+        def _public_allow(path: str) -> Optional[str]:
+            return {
+                "/api/health": "GET",
+                "/api/auth/status": "GET",
+                "/api/auth/setup": "POST",
+                "/api/auth/login": "POST",
+                "/api/auth/logout": "POST",
+                "/api/auth/me": "GET",
+                "/api/auth/password": "POST",
+                "/api/auth/username": "POST",
+            }.get(path)
+
+        @staticmethod
+        def _protected_allow(path: str) -> Optional[str]:
+            exact = {
+                "/api/overview": "GET",
+                "/api/groups": "GET, POST",
+                "/api/nodes/delay": "POST",
+                "/api/providers": "GET, POST",
+                "/api/traffic": "GET",
+                "/api/logs": "GET, DELETE",
+                "/api/settings": "GET, PUT",
+                "/api/settings/test-ntfy": "POST",
+                "/api/core/restart": "POST",
+            }
+            if path in exact:
+                return exact[path]
+            if path.startswith("/api/connections/"):
+                return "DELETE"
+            if path.startswith("/api/groups/"):
+                parts = [p for p in path[len("/api/groups/"):].split("/") if p]
+                if len(parts) == 1:
+                    return "PUT, DELETE"
+                if len(parts) == 2 and parts[1] == "select":
+                    return "PUT"
+                if len(parts) == 2 and parts[1] == "delay":
+                    return "POST"
+            if path.startswith("/api/providers/"):
+                parts = [p for p in path[len("/api/providers/"):].split("/") if p]
+                if len(parts) == 1:
+                    return "PUT, DELETE"
+                if len(parts) == 2 and parts[1] == "update":
+                    return "POST"
+                if len(parts) == 2 and parts[1] == "healthcheck":
+                    return "POST"
+            return None
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or "0")
@@ -308,12 +520,15 @@ def create_server(
             rel = unquote(req_path).lstrip("/")
             if not rel:
                 rel = "index.html"
-            full = os.path.realpath(os.path.join(web_root, rel))
+            if "\x00" in req_path or "\x00" in rel:
+                self._send_json(400, {"error": "无效请求路径"})
+                return
             try:
+                full = os.path.realpath(os.path.join(web_root, rel))
                 if os.path.commonpath([web_root, full]) != web_root:
                     self._send_json(403, {"error": "Forbidden"})
                     return
-            except ValueError:
+            except (OSError, ValueError):
                 self._send_json(403, {"error": "Forbidden"})
                 return
             if not os.path.isfile(full):
@@ -330,13 +545,19 @@ def create_server(
             ctype, _ = mimetypes.guess_type(full)
             if not ctype:
                 ctype = "application/octet-stream"
+            resolved_rel = os.path.relpath(full, web_root).replace(os.sep, "/")
             cache = (
                 "public, max-age=31536000, immutable"
-                if "/assets/" in req_path
+                if resolved_rel.startswith("assets/")
                 else "no-cache, must-revalidate"
             )
-            with open(full, "rb") as f:
-                self._send_bytes(200, f.read(), ctype, cache=cache)
+            try:
+                with open(full, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self._send_json(404, {"error": "Not found"})
+                return
+            self._send_bytes(200, body, ctype, cache=cache)
 
         def do_GET(self) -> None:
             self._dispatch("GET")
@@ -353,6 +574,18 @@ def create_server(
         def do_DELETE(self) -> None:
             self._dispatch("DELETE")
 
+        def do_HEAD(self) -> None:
+            self._dispatch("HEAD")
+
+        def do_OPTIONS(self) -> None:
+            self._dispatch("OPTIONS")
+
+        def do_TRACE(self) -> None:
+            self._dispatch("TRACE")
+
+        def do_CONNECT(self) -> None:
+            self._dispatch("CONNECT")
+
         def _dispatch(self, method: str) -> None:
             parsed = urlsplit(self.path)
             path = parsed.path
@@ -362,11 +595,16 @@ def create_server(
                 if method == "GET":
                     self._serve_static(path)
                 else:
-                    self._send_json(405, {"error": "Method not allowed"})
+                    self._send_method_not_allowed("GET")
                 return
 
             try:
                 # ==================== Public / Auth ====================
+                public_allow = self._public_allow(path)
+                if public_allow is not None and method != public_allow:
+                    self._send_method_not_allowed(public_allow)
+                    return
+
                 if path == "/api/health" and method == "GET":
                     ver = supervisor.get_version()
                     proc = supervisor.process_status()
@@ -502,7 +740,8 @@ def create_server(
                     if ver is not None:
                         try:
                             p_resp = supervisor.get_proxies()
-                            rt_proxies = p_resp.get("proxies") or {}
+                            if isinstance(p_resp, dict) and isinstance(p_resp.get("proxies"), dict):
+                                rt_proxies = p_resp["proxies"]
                         except MihomoError:
                             pass
                         try:
@@ -524,7 +763,7 @@ def create_server(
                         "mihomo_version": ver.get("version") if isinstance(ver, dict) else None,
                         "process": supervisor.process_status(),
                         "core_settings": cfg_mgr.get_core_settings(),
-                        "ui_settings": store.get_settings(),
+                        "ui_settings": _mask_ui_settings(store.get_settings()),
                         "groups": groups,
                         "listeners": listeners,
                         "providers": providers,
@@ -538,7 +777,9 @@ def create_server(
                     rt_proxies = {}
                     prov_lookup = {}
                     try:
-                        rt_proxies = (supervisor.get_proxies() or {}).get("proxies") or {}
+                        p_resp = supervisor.get_proxies()
+                        if isinstance(p_resp, dict) and isinstance(p_resp.get("proxies"), dict):
+                            rt_proxies = p_resp["proxies"]
                         prov_lookup = _build_provider_nodes_lookup(supervisor)
                     except MihomoError:
                         pass
@@ -552,13 +793,17 @@ def create_server(
                         body["url"] = st_cfg.get("test_url", "https://www.gstatic.com/generate_204")
                     if not body.get("interval"):
                         body["interval"] = st_cfg.get("test_interval", 300)
+                    _validate_external_url(str(body.get("url") or ""), "测速地址")
                     p_map = supervisor.get_provider_node_map()
                     with reload_lock:
                         with cfg_mgr._lock:
                             prev_raw = cfg_mgr.read_raw()
                             saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=None)
                         reload_res = self._try_reload(prev_raw=prev_raw)
-                    self._send_json(200, {"group": saved, "reload": reload_res})
+                    self._send_json(200, {
+                        "group": _enrich_group_for_response(saved, supervisor),
+                        "reload": reload_res,
+                    })
                     return
 
                 if path.startswith("/api/groups/"):
@@ -573,13 +818,17 @@ def create_server(
                                 body["url"] = st_cfg.get("test_url", "https://www.gstatic.com/generate_204")
                             if not body.get("interval"):
                                 body["interval"] = st_cfg.get("test_interval", 300)
+                            _validate_external_url(str(body.get("url") or ""), "测速地址")
                             p_map = supervisor.get_provider_node_map()
                             with reload_lock:
                                 with cfg_mgr._lock:
                                     prev_raw = cfg_mgr.read_raw()
                                     saved = cfg_mgr.save_group_with_listeners(body, p_map, original_name=gname)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
-                            self._send_json(200, {"group": saved, "reload": reload_res})
+                            self._send_json(200, {
+                                "group": _enrich_group_for_response(saved, supervisor),
+                                "reload": reload_res,
+                            })
                             return
                         if method == "DELETE":
                             rm_li = (qs.get("remove_listeners", ["1"])[0] != "0")
@@ -592,6 +841,11 @@ def create_server(
                             return
                     elif len(parts) == 2 and parts[1] == "select" and method == "PUT":
                         gname = parts[0]
+                        if not any(
+                            g.get("name") == gname for g in cfg_mgr.list_groups()
+                        ):
+                            self._send_json(404, {"error": "策略组不存在"})
+                            return
                         body = self._read_json()
                         node = str(body.get("name") or "").strip()
                         if not node:
@@ -601,6 +855,11 @@ def create_server(
                         return
                     elif len(parts) == 2 and parts[1] == "delay" and method == "POST":
                         gname = parts[0]
+                        if not any(
+                            g.get("name") == gname for g in cfg_mgr.list_groups()
+                        ):
+                            self._send_json(404, {"error": "策略组不存在"})
+                            return
                         st = store.get_settings()
                         res = supervisor.test_group_delay(gname, st["test_url"], st["test_timeout_ms"])
                         self._send_json(200, {"group": gname, "delays": res})
@@ -631,12 +890,16 @@ def create_server(
 
                 if path == "/api/providers" and method == "POST":
                     body = self._read_json()
+                    _validate_provider_urls(body)
                     with reload_lock:
                         with cfg_mgr._lock:
                             prev_raw = cfg_mgr.read_raw()
                             saved = cfg_mgr.save_provider(body, original_name=None)
                         reload_res = self._try_reload(prev_raw=prev_raw)
-                    self._send_json(200, {"provider": saved, "reload": reload_res})
+                    self._send_json(200, {
+                        "provider": _enrich_provider_for_response(saved, cfg_mgr, supervisor),
+                        "reload": reload_res,
+                    })
                     return
 
                 if path.startswith("/api/providers/"):
@@ -646,12 +909,16 @@ def create_server(
                         pname = parts[0]
                         if method == "PUT":
                             body = self._read_json()
+                            _validate_provider_urls(body)
                             with reload_lock:
                                 with cfg_mgr._lock:
                                     prev_raw = cfg_mgr.read_raw()
                                     saved = cfg_mgr.save_provider(body, original_name=pname)
                                 reload_res = self._try_reload(prev_raw=prev_raw)
-                            self._send_json(200, {"provider": saved, "reload": reload_res})
+                            self._send_json(200, {
+                                "provider": _enrich_provider_for_response(saved, cfg_mgr, supervisor),
+                                "reload": reload_res,
+                            })
                             return
                         if method == "DELETE":
                             p_map = supervisor.get_provider_node_map()
@@ -664,10 +931,20 @@ def create_server(
                             self._send_json(200, {"deleted": True, "reload": reload_res})
                             return
                     elif len(parts) == 2 and parts[1] == "update" and method == "POST":
+                        if not any(
+                            p.get("name") == parts[0] for p in cfg_mgr.list_providers()
+                        ):
+                            self._send_json(404, {"error": "订阅不存在"})
+                            return
                         supervisor.update_provider(parts[0])
                         self._send_json(200, {"ok": True, "provider": parts[0]})
                         return
                     elif len(parts) == 2 and parts[1] == "healthcheck" and method == "POST":
+                        if not any(
+                            p.get("name") == parts[0] for p in cfg_mgr.list_providers()
+                        ):
+                            self._send_json(404, {"error": "订阅不存在"})
+                            return
                         supervisor.healthcheck_provider(parts[0])
                         self._send_json(200, {"ok": True, "provider": parts[0]})
                         return
@@ -678,7 +955,9 @@ def create_server(
                     mem = supervisor.get_memory_snapshot()
                     conns = {"connections": [], "uploadTotal": 0, "downloadTotal": 0}
                     try:
-                        conns = supervisor.get_connections()
+                        raw_conns = supervisor.get_connections()
+                        if isinstance(raw_conns, dict):
+                            conns = raw_conns
                     except MihomoError:
                         pass
                     self._send_json(200, {
@@ -713,7 +992,7 @@ def create_server(
                     ver = supervisor.get_version()
                     self._send_json(200, {
                         "core": cfg_mgr.get_core_settings(),
-                        "ui": store.get_settings(),
+                        "ui": _mask_ui_settings(store.get_settings()),
                         "process": supervisor.process_status(),
                         "mihomo_online": ver is not None,
                         "mihomo_version": ver.get("version") if isinstance(ver, dict) else None,
@@ -723,7 +1002,19 @@ def create_server(
 
                 if path == "/api/settings/test-ntfy" and method == "POST":
                     body = self._read_json()
-                    cfg = {**store.get_settings(), **{k: v for k, v in body.items() if k.startswith("ntfy_")}}
+                    overrides = {}
+                    for key, val in body.items():
+                        if not key.startswith("ntfy_"):
+                            continue
+                        if key == "ntfy_token" and val == NTFY_TOKEN_MASK:
+                            continue
+                        overrides[key] = val
+                    cfg = {**store.get_settings(), **overrides}
+                    for key in ("ntfy_host", "ntfy_base"):
+                        _validate_external_url(
+                            str(cfg.get(key) or ""), "NTFY 地址", allow_bare_host=True
+                        )
+                    ntfy.validate_topic(str(cfg.get("ntfy_topic") or ""))
                     ok, msg = ntfy.send_test(cfg)
                     if not ok:
                         self._send_json(400, {"ok": False, "error": msg})
@@ -733,26 +1024,30 @@ def create_server(
 
                 if path == "/api/settings" and method == "PUT":
                     body = self._read_json()
-                    ui_patch = body.get("ui") if isinstance(body.get("ui"), dict) else None
+                    if "ui" in body and body["ui"] is not None and not isinstance(body["ui"], dict):
+                        raise ValueError("ui 配置必须为 JSON 对象")
+                    if "core" in body and body["core"] is not None and not isinstance(body["core"], dict):
+                        raise ValueError("core 配置必须为 JSON 对象")
+                    raw_ui = body.get("ui")
+                    ui_patch: Optional[dict[str, Any]] = dict(raw_ui) if isinstance(raw_ui, dict) else None
+                    if ui_patch is not None:
+                        if ui_patch.get("ntfy_token") == NTFY_TOKEN_MASK:
+                            ui_patch.pop("ntfy_token", None)
+                        _validate_ui_patch(ui_patch)
                     core_patch = body.get("core") if isinstance(body.get("core"), dict) else None
-                    if ui_patch is not None and "ntfy_topic" in ui_patch:
-                        ntfy.validate_topic(str(ui_patch.get("ntfy_topic") or ""))
+                    if core_patch is not None:
+                        _validate_core_patch(core_patch)
                     cur_ui = store.get_settings()
                     next_test_url = (
                         str(ui_patch["test_url"]).strip()
                         if ui_patch is not None and ui_patch.get("test_url")
                         else None
                     )
-                    if next_test_url and not next_test_url.startswith(("http://", "https://")):
-                        raise ValueError("测速地址必须以 http:// 或 https:// 开头")
                     next_test_interval: Optional[int] = None
                     if ui_patch is not None and "test_interval" in ui_patch and ui_patch["test_interval"] is not None:
-                        try:
-                            next_test_interval = int(ui_patch["test_interval"])
-                        except (TypeError, ValueError):
-                            raise ValueError("测速间隔必须为整数（秒）")
+                        next_test_interval = int(ui_patch["test_interval"])
                     next_auto_reload = (
-                        bool(ui_patch["auto_reload"])
+                        ui_patch["auto_reload"]
                         if ui_patch is not None and "auto_reload" in ui_patch
                         else bool(cur_ui.get("auto_reload", True))
                     )
@@ -770,7 +1065,11 @@ def create_server(
                             else {"reloaded": False}
                         )
                     ui_out = store.save_settings(ui_patch) if ui_patch is not None else cur_ui
-                    self._send_json(200, {"core": core_out, "ui": ui_out, "reload": reload_res})
+                    self._send_json(200, {
+                        "core": core_out,
+                        "ui": _mask_ui_settings(ui_out),
+                        "reload": reload_res,
+                    })
                     return
 
                 if path == "/api/core/restart" and method == "POST":
@@ -780,6 +1079,10 @@ def create_server(
                     self._send_json(200, {"restarting": True})
                     return
 
+                allow = self._protected_allow(path)
+                if allow is not None:
+                    self._send_method_not_allowed(allow)
+                    return
                 self._send_json(404, {"error": f"Unknown endpoint: {path}"})
             except MihomoError as e:
                 self._send_json(e.status, {"error": str(e)})

@@ -9,7 +9,6 @@ import { ProvidersPage } from './features/providers/ProvidersPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { TrafficPage } from './features/traffic/TrafficPage';
 import { useNavHistory } from './hooks/useNavHistory';
-import { useScrollLock } from './hooks/useScrollLock';
 import { useTheme, type ThemeMode, type ThemePref } from './hooks/useTheme';
 
 type TabId = 'groups' | 'providers' | 'traffic' | 'settings';
@@ -147,14 +146,7 @@ function ProxyHubWorkspace({
     document.title = `${nav?.cn ?? ''} · PROXY HUB`;
   }, [activeTab]);
 
-  useScrollLock(composerOpen);
-
   const routeHash = activeTab === 'groups' ? '' : `#/${activeTab}`;
-
-  const handleExternalHashChange = useCallback((hash: string) => {
-    setActiveTab(parseTabFromHash(hash));
-    setComposerOpen(false);
-  }, []);
 
   const confirmLeaveSettings = useCallback(async () => {
     if (activeTab !== 'settings' || !settingsHasUnsaved) return true;
@@ -168,6 +160,33 @@ function ProxyHubWorkspace({
     setSettingsHasUnsaved(false);
     return true;
   }, [activeTab, settingsHasUnsaved, confirm]);
+
+  const handleExternalHashChange = useCallback(
+    (hash: string) => {
+      const nextTab = parseTabFromHash(hash);
+      if (nextTab === activeTab) {
+        setComposerOpen(false);
+        return;
+      }
+      if (activeTab === 'settings' && settingsHasUnsaved) {
+        void (async () => {
+          const canLeave = await confirmLeaveSettings();
+          if (!canLeave) {
+            try {
+              window.history.replaceState(window.history.state, '', '#/settings');
+            } catch {}
+            return;
+          }
+          setActiveTab(nextTab);
+          setComposerOpen(false);
+        })();
+        return;
+      }
+      setActiveTab(nextTab);
+      setComposerOpen(false);
+    },
+    [activeTab, settingsHasUnsaved, confirmLeaveSettings],
+  );
 
   useNavHistory(
     [
@@ -234,7 +253,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.5"
+      brandVersion="V0.3.6"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
@@ -318,6 +337,8 @@ function ProxyHubWorkspace({
         displayHost={overview?.ui_settings?.display_host || ''}
         globalTestUrl={overview?.ui_settings?.test_url || 'https://www.gstatic.com/generate_204'}
         globalTestInterval={overview?.ui_settings?.test_interval || 300}
+        globalMixedPort={overview?.core_settings?.mixed_port}
+        externalController={overview?.core_settings?.external_controller || ''}
         onClose={() => setComposerOpen(false)}
         onSaved={loadOverview}
       />

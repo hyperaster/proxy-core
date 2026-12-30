@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { ListenerItem, OverviewResponse, ProxyGroupItem, ReloadResult } from '../../api/types';
 import {
@@ -85,15 +85,27 @@ export function GroupsPage({
   const { confirm } = useDialog();
 
   const [testingGroups, setTestingGroups] = useState<Set<string>>(new Set());
-  const markGroupBusy = (name: string, busy: boolean) =>
+  const testingRef = useRef<Set<string>>(new Set());
+  const batchRunningRef = useRef(false);
+  const markGroupBusy = (name: string, busy: boolean) => {
+    if (busy) {
+      if (testingRef.current.has(name)) return;
+      testingRef.current.add(name);
+    } else {
+      if (!testingRef.current.has(name)) return;
+      testingRef.current.delete(name);
+    }
     setTestingGroups(prev => {
       const next = new Set(prev);
       if (busy) next.add(name);
       else next.delete(name);
       return next;
     });
+  };
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [localDelays, setLocalDelays] = useState<Record<string, number>>({});
+  const [switchingGroups, setSwitchingGroups] = useState<Record<string, string>>({});
+  const switchingRef = useRef<Record<string, string>>({});
 
   const [sortMode, setSortMode] = useState<NodeSortMode>('default');
   const [onlyUsable, setOnlyUsable] = useState(false);
@@ -179,12 +191,34 @@ export function GroupsPage({
   };
 
   const handleSelectNode = async (g: ProxyGroupItem, nodeName: string) => {
+    if (
+      switchingRef.current[g.name] ||
+      testingRef.current.has(g.name) ||
+      batchRunningRef.current ||
+      g.now === nodeName
+    ) {
+      return;
+    }
+    switchingRef.current = { ...switchingRef.current, [g.name]: nodeName };
+    setSwitchingGroups(prev => ({ ...prev, [g.name]: nodeName }));
     try {
       await proxyApi.selectGroupNode(g.name, nodeName);
       toast(`策略组「${g.name}」已切换至 ${nodeName}`);
       await onRefresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (switchingRef.current[g.name] === nodeName) {
+        const next = { ...switchingRef.current };
+        delete next[g.name];
+        switchingRef.current = next;
+        setSwitchingGroups(prev => {
+          if (prev[g.name] !== nodeName) return prev;
+          const n = { ...prev };
+          delete n[g.name];
+          return n;
+        });
+      }
     }
   };
 
@@ -204,6 +238,14 @@ export function GroupsPage({
   };
 
   const handleTestDelay = async (g: ProxyGroupItem) => {
+    if (
+      batchRunningRef.current ||
+      testingRef.current.has(g.name) ||
+      !overview?.mihomo_online ||
+      Boolean(switchingRef.current[g.name])
+    ) {
+      return;
+    }
     markGroupBusy(g.name, true);
     try {
       await runGroupDelayTest(g);
@@ -217,7 +259,13 @@ export function GroupsPage({
   };
 
   const handleTestAllGroups = async () => {
-    if (groups.length === 0 || batchProgress) return;
+    if (groups.length === 0 || batchRunningRef.current) return;
+    if (testingRef.current.size > 0) {
+      toast('请等待当前测速任务完成后再开始全部测速');
+      return;
+    }
+    batchRunningRef.current = true;
+    const batchMarked = new Set<string>();
     let okCount = 0;
     let failCount = 0;
     try {
@@ -225,6 +273,7 @@ export function GroupsPage({
         const g = groups[i];
         setBatchProgress(`测速 ${i + 1}/${groups.length}`);
         markGroupBusy(g.name, true);
+        batchMarked.add(g.name);
         try {
           await runGroupDelayTest(g);
           okCount += 1;
@@ -232,6 +281,7 @@ export function GroupsPage({
           failCount += 1;
         } finally {
           markGroupBusy(g.name, false);
+          batchMarked.delete(g.name);
         }
       }
       await onRefresh();
@@ -241,12 +291,20 @@ export function GroupsPage({
           : `全部 ${okCount} 个策略组测速完成`,
       );
     } finally {
-      setTestingGroups(new Set());
+      for (const name of batchMarked) markGroupBusy(name, false);
+      batchRunningRef.current = false;
       setBatchProgress(null);
     }
   };
 
   const handleDeleteGroup = async (g: ProxyGroupItem) => {
+    if (
+      testingRef.current.has(g.name) ||
+      batchRunningRef.current ||
+      Boolean(switchingRef.current[g.name])
+    ) {
+      return;
+    }
     const ok = await confirm({
       title: `删除策略组「${g.name}」`,
       message:
@@ -284,7 +342,7 @@ export function GroupsPage({
               <Button
                 variant="outline"
                 onClick={() => void handleTestAllGroups()}
-                disabled={Boolean(batchProgress) || !overview?.mihomo_online}
+                disabled={Boolean(batchProgress) || testingGroups.size > 0 || !overview?.mihomo_online}
                 className={batchProgress ? 'ef-anim-pulse' : ''}
               >
                 {batchProgress || '▶ 全部测速'}
@@ -418,11 +476,14 @@ export function GroupsPage({
                 const db = resolveDelay(b.name, b.delay);
                 const hasA = da != null && da > 0;
                 const hasB = db != null && db > 0;
-                if (hasA && hasB) return sortMode === 'delay_asc' ? da - db : db - da;
+                if (hasA && hasB && da !== db) {
+                  return sortMode === 'delay_asc' ? da - db : db - da;
+                }
                 if (hasA !== hasB) return hasA ? -1 : 1;
                 const rankA = da === 0 ? 1 : 0;
                 const rankB = db === 0 ? 1 : 0;
-                return rankA - rankB;
+                if (rankA !== rankB) return rankA - rankB;
+                return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
               });
             }
 
@@ -486,12 +547,26 @@ export function GroupsPage({
                       <Button
                         size="sm"
                         onClick={() => void handleTestDelay(g)}
-                        disabled={testingGroups.has(g.name) || Boolean(batchProgress) || !overview?.mihomo_online}
+                        disabled={
+                          testingGroups.has(g.name) ||
+                          Boolean(batchProgress) ||
+                          Boolean(switchingGroups[g.name]) ||
+                          !overview?.mihomo_online
+                        }
                         className={testingGroups.has(g.name) ? 'ef-anim-pulse' : ''}
                       >
                         {testingGroups.has(g.name) ? '测速中...' : '▶ 测速'}
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void handleDeleteGroup(g)}>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => void handleDeleteGroup(g)}
+                        disabled={
+                          testingGroups.has(g.name) ||
+                          Boolean(batchProgress) ||
+                          Boolean(switchingGroups[g.name])
+                        }
+                      >
                         删除
                       </Button>
                     </div>
@@ -569,6 +644,11 @@ export function GroupsPage({
                         NODES // 节点列表 ({processedNodes.length}
                         {processedNodes.length !== rawNodes.length ? ` / ${rawNodes.length}` : ''})
                       </span>
+                      {switchingGroups[g.name] && (
+                        <span className="ef-mono text-[11px] font-bold text-[var(--accent-ui)] ef-anim-pulse">
+                          切换中...
+                        </span>
+                      )}
                     </div>
                     {processedNodes.length === 0 ? (
                       <div className="text-[12px] text-[var(--text-3)]">
@@ -581,19 +661,29 @@ export function GroupsPage({
                       >
                         {processedNodes.map(n => {
                           const isActive = n.name === g.now;
-                          const canSwitch = g.type === 'select' && overview?.mihomo_online;
+                          const switchingTo = switchingGroups[g.name] || '';
+                          const isSwitching = Boolean(switchingTo);
+                          const canSwitch =
+                            g.type === 'select' &&
+                            Boolean(overview?.mihomo_online) &&
+                            !batchProgress &&
+                            !testingGroups.has(g.name);
                           const delayVal = resolveDelay(n.name, n.delay);
                           return (
                             <button
                               key={n.name}
                               type="button"
-                              disabled={!canSwitch}
-                              onClick={() => canSwitch && void handleSelectNode(g, n.name)}
+                              disabled={!canSwitch || isSwitching}
+                              onClick={() => canSwitch && !isSwitching && void handleSelectNode(g, n.name)}
                               className={`ef-pressable px-2.5 py-1.5 border text-left flex items-center justify-between gap-2 ${
                                 isActive
                                   ? 'border-[var(--accent-ui)] bg-[var(--accent-dim)] text-[var(--text)]'
                                   : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)]'
-                              } ${canSwitch ? 'cursor-pointer hover:border-[var(--accent-ui)]' : 'cursor-default'}`}
+                              } ${
+                                canSwitch && !isSwitching
+                                  ? 'cursor-pointer hover:border-[var(--accent-ui)]'
+                                  : 'cursor-default'
+                              }`}
                             >
                               <span className="truncate text-[12px] font-bold">
                                 {isActive ? '▸ ' : ''}
@@ -601,18 +691,26 @@ export function GroupsPage({
                               </span>
                               <span
                                 className={`ef-mono text-[10.5px] shrink-0 font-bold transition-colors duration-200 ${
-                                  delayVal == null
-                                    ? 'text-[var(--text-3)]'
-                                    : delayVal === 0
-                                      ? 'text-[var(--danger)]'
-                                      : delayVal < 150
-                                        ? 'text-[var(--ok)]'
-                                        : delayVal < 400
-                                          ? 'text-[var(--warn)]'
-                                          : 'text-[var(--danger)]'
+                                  switchingTo === n.name
+                                    ? 'text-[var(--accent-ui)] ef-anim-pulse'
+                                    : delayVal == null
+                                      ? 'text-[var(--text-3)]'
+                                      : delayVal === 0
+                                        ? 'text-[var(--danger)]'
+                                        : delayVal < 150
+                                          ? 'text-[var(--ok)]'
+                                          : delayVal < 400
+                                            ? 'text-[var(--warn)]'
+                                            : 'text-[var(--danger)]'
                                 }`}
                               >
-                                {delayVal == null ? '--' : delayVal === 0 ? 'TIMEOUT' : `${delayVal} MS`}
+                                {switchingTo === n.name
+                                  ? '切换中'
+                                  : delayVal == null
+                                    ? '--'
+                                    : delayVal === 0
+                                      ? 'TIMEOUT'
+                                      : `${delayVal} MS`}
                               </span>
                             </button>
                           );

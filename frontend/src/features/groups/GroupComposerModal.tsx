@@ -14,6 +14,8 @@ interface GroupComposerModalProps {
   displayHost: string;
   globalTestUrl: string;
   globalTestInterval: number;
+  globalMixedPort?: number;
+  externalController?: string;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
@@ -33,6 +35,8 @@ interface ListenerDraft {
 
 const REGION_HINTS = ['香港', '日本', '美国', '新加坡', '台湾', '韩国'];
 const KNOWN_BUILTINS = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
+const DEDICATED_PORT_START = 11031;
+const DEDICATED_PORT_END = 11039;
 
 const RE2_UNSUPPORTED: Array<[RegExp, string]> = [
   [/\(\?[=!]/, 'lookahead assertions'],
@@ -60,17 +64,21 @@ function compileMihomoRegex(pattern: string, label = '正则'): RegExp {
   }
 }
 
-function suggestNextPort(allListeners: ListenerItem[], drafts: ListenerDraft[]): number {
-  const used = new Set<number>();
+function suggestNextPort(
+  allListeners: ListenerItem[],
+  drafts: ListenerDraft[],
+  reservedPorts: Set<number>,
+): number {
+  const used = new Set<number>(reservedPorts);
   allListeners.forEach(l => used.add(l.port));
   drafts.forEach(d => {
     const p = Number(d.port);
     if (p > 0) used.add(p);
   });
-  for (let p = 11031; p <= 11039; p += 1) {
+  for (let p = DEDICATED_PORT_START; p <= DEDICATED_PORT_END; p += 1) {
     if (!used.has(p)) return p;
   }
-  let base = 11040;
+  let base = DEDICATED_PORT_END + 1;
   while (used.has(base) && base < 65535) base += 1;
   return base;
 }
@@ -91,6 +99,8 @@ export function GroupComposerModal({
   displayHost,
   globalTestUrl,
   globalTestInterval,
+  globalMixedPort,
+  externalController = '',
   onClose,
   onSaved,
 }: GroupComposerModalProps) {
@@ -125,6 +135,28 @@ export function GroupComposerModal({
   const effectiveHost = displayHost || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1');
 
   const editGroupName = editingGroup?.name ?? null;
+
+  const reservedPortLabels = useMemo(() => {
+    const map = new Map<number, string>();
+    if (
+      typeof globalMixedPort === 'number' &&
+      Number.isInteger(globalMixedPort) &&
+      globalMixedPort >= 1 &&
+      globalMixedPort <= 65535
+    ) {
+      map.set(globalMixedPort, '全局混合端口');
+    }
+    const ctrl = String(externalController || '').trim();
+    if (ctrl) {
+      const m = ctrl.match(/:(\d+)$/);
+      const rawPort = m ? m[1] : /^\d+$/.test(ctrl) ? ctrl : '';
+      const p = rawPort ? Number(rawPort) : NaN;
+      if (Number.isInteger(p) && p >= 1 && p <= 65535 && !map.has(p)) {
+        map.set(p, 'MIHOMO 控制端口');
+      }
+    }
+    return map;
+  }, [globalMixedPort, externalController]);
 
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
@@ -234,6 +266,45 @@ export function GroupComposerModal({
     return { matched, error: '' };
   }, [selectionMode, filterExpr, excludeExpr, useProviders, nodes]);
 
+  const listenerPortFeedback = useMemo(() => {
+    const otherListeners = allListeners.filter(l => l.proxy !== (editingGroup?.name ?? ''));
+    const portOwners = new Map<number, string>();
+    for (const l of otherListeners) {
+      if (!portOwners.has(l.port)) portOwners.set(l.port, l.proxy || '其他策略组');
+    }
+    const draftPortCounts = new Map<number, number>();
+    for (const d of listeners) {
+      const p = Number(d.port);
+      if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+        draftPortCounts.set(p, (draftPortCounts.get(p) ?? 0) + 1);
+      }
+    }
+    const out: Record<string, { error: string; warning: string }> = {};
+    for (const d of listeners) {
+      const raw = d.port.trim();
+      const portNum = Number(raw);
+      let error = '';
+      let warning = '';
+      if (!raw || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        error = `代理端口无效：${raw || '(空)'}，必须为 1–65535 之间的整数`;
+      } else {
+        const reservedLabel = reservedPortLabels.get(portNum);
+        const owner = portOwners.get(portNum);
+        if (reservedLabel) {
+          error = `端口 ${portNum} 与${reservedLabel}冲突`;
+        } else if (owner) {
+          error = `端口 ${portNum} 已被策略组「${owner}」占用`;
+        } else if ((draftPortCounts.get(portNum) ?? 0) > 1) {
+          error = `端口 ${portNum} 在当前策略组内重复`;
+        } else if (portNum < DEDICATED_PORT_START || portNum > DEDICATED_PORT_END) {
+          warning = `专属混合端口推荐区间为 ${DEDICATED_PORT_START}–${DEDICATED_PORT_END}，请确认该端口未被系统其他服务占用。`;
+        }
+      }
+      out[d.id] = { error, warning };
+    }
+    return out;
+  }, [allListeners, editingGroup?.name, listeners, reservedPortLabels]);
+
   const toggleNode = (nodeName: string) => {
     setSelectedNodes(prev => (prev.includes(nodeName) ? prev.filter(x => x !== nodeName) : [...prev, nodeName]));
   };
@@ -244,7 +315,7 @@ export function GroupComposerModal({
 
   const addListenerDraft = () => {
     const otherListeners = allListeners.filter(l => l.proxy !== (editingGroup?.name ?? ''));
-    const nextPort = suggestNextPort(otherListeners, listeners);
+    const nextPort = suggestNextPort(otherListeners, listeners, new Set(reservedPortLabels.keys()));
     const groupSlug = name.trim() || 'group';
     setListeners(prev => [
       ...prev,
@@ -296,8 +367,16 @@ export function GroupComposerModal({
       toast('请至少选择一个订阅源或保留静态节点');
       return;
     }
-    if (selectionMode === 'filter' && regexPreview.error && regexPreview.error.includes('mihomo (RE2)')) {
+    if (selectionMode === 'filter' && regexPreview.error) {
       toast(`正则语法错误：${regexPreview.error}`);
+      return;
+    }
+
+    const firstListenerError = listeners
+      .map(d => listenerPortFeedback[d.id]?.error)
+      .find(Boolean);
+    if (firstListenerError) {
+      toast(firstListenerError);
       return;
     }
 
@@ -342,6 +421,7 @@ export function GroupComposerModal({
     const parsedTolerance = Number.isFinite(toleranceNum) ? Math.max(0, Math.floor(toleranceNum)) : 50;
 
     setSaving(true);
+    let saved = false;
     try {
       const payload: Partial<ProxyGroupItem> = {
         name: trimmedName,
@@ -371,18 +451,24 @@ export function GroupComposerModal({
         toast('配置已写入 CONFIG.YAML');
       }
       await onSaved();
-      onClose();
+      saved = true;
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
+      if (saved) onClose();
     }
+  };
+
+  const handleClose = () => {
+    if (saving) return;
+    onClose();
   };
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       size="lg"
       dismissOnBackdrop={false}
       kicker={editingGroup ? 'GROUP CONFIG // EDIT' : 'GROUP CONFIG // CREATE'}
@@ -396,7 +482,7 @@ export function GroupComposerModal({
             · 绑定端口 {listeners.length} 个{cnDirect ? ' · CN 直连' : ''}
           </span>
           <div className="flex items-center gap-2">
-            <Button onClick={onClose} disabled={saving}>
+            <Button onClick={handleClose} disabled={saving}>
               取消
             </Button>
             <Button variant="accent" onClick={() => void handleSubmit()} disabled={saving}>
@@ -831,6 +917,7 @@ export function GroupComposerModal({
                       type="number"
                       value={li.port}
                       onChange={e => updateListenerDraft(li.id, { port: e.target.value })}
+                      hint={`专属端口推荐 ${DEDICATED_PORT_START}–${DEDICATED_PORT_END}`}
                     />
                     <Field
                       label="监听地址"
@@ -838,6 +925,13 @@ export function GroupComposerModal({
                       onChange={e => updateListenerDraft(li.id, { listen: e.target.value })}
                     />
                   </div>
+                  {listenerPortFeedback[li.id]?.error ? (
+                    <div className="ef-telemetry err">{listenerPortFeedback[li.id].error}</div>
+                  ) : listenerPortFeedback[li.id]?.warning ? (
+                    <div className="text-[11.5px] text-[var(--warn)] leading-snug">
+                      {listenerPortFeedback[li.id].warning}
+                    </div>
+                  ) : null}
 
                   <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-start">
                     <Field

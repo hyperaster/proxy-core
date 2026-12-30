@@ -28,16 +28,27 @@ class TrafficStore:
         try:
             with open(self.stats_path, encoding="utf-8") as f:
                 raw = json.load(f)
-            if isinstance(raw, dict) and isinstance(raw.get("daily"), dict):
-                cleaned: dict[str, dict[str, int]] = {}
-                for day, vals in raw["daily"].items():
-                    if isinstance(day, str) and len(day) == 10 and isinstance(vals, dict):
-                        cleaned[day] = {
-                            "up": max(0, int(vals.get("up", 0))),
-                            "down": max(0, int(vals.get("down", 0))),
-                        }
-                self._daily = cleaned
-        except Exception:
+            if not isinstance(raw, dict) or not isinstance(raw.get("daily"), dict):
+                self._daily = {}
+                return
+            raw_daily = raw["daily"]
+            cleaned: dict[str, dict[str, int]] = {}
+            for day, vals in raw_daily.items():
+                if not (isinstance(day, str) and len(day) == 10 and isinstance(vals, dict)):
+                    continue
+                try:
+                    if datetime.datetime.strptime(day, "%Y-%m-%d").strftime("%Y-%m-%d") != day:
+                        continue
+                    up = max(0, int(vals.get("up", 0)))
+                    down = max(0, int(vals.get("down", 0)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                cleaned[day] = {"up": up, "down": down}
+            self._daily = cleaned
+            self._prune_old_days_locked()
+            if cleaned != raw_daily:
+                self._dirty = True
+        except (OSError, ValueError, TypeError):
             self._daily = {}
 
     def _prune_old_days_locked(self) -> None:

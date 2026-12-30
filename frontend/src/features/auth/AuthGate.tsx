@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { proxyApi } from '../../api/client';
 import type { AuthMeResponse } from '../../api/types';
 import { Button, Field, useToast } from '../../components/endfield';
@@ -18,9 +18,34 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    setUsername('');
+    setPassword('');
+    setPassword2('');
+    setErr('');
+    setBusy(false);
+  }, [mode]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
+    const trimmed = username.trim();
+    if (!trimmed) {
+      setErr('请输入账号');
+      return;
+    }
+    if (/\s/.test(trimmed) || trimmed.length > 48) {
+      setErr('账号不可包含空格且不超过 48 个字符');
+      return;
+    }
+    if (!password) {
+      setErr('请输入密码');
+      return;
+    }
+    if (mode === 'setup' && password.length < 6) {
+      setErr('登录密码长度不少于 6 位字符');
+      return;
+    }
     if (mode === 'setup' && password !== password2) {
       setErr('两次输入的密码不一致');
       return;
@@ -28,13 +53,13 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
     setBusy(true);
     try {
       if (mode === 'setup') {
-        await proxyApi.authSetup(username.trim(), password);
+        const res = await proxyApi.authSetup(trimmed, password);
         toast('管理员账号创建成功');
+        onAuthed({ user: res.user });
       } else {
-        await proxyApi.authLogin(username.trim(), password);
+        const res = await proxyApi.authLogin(trimmed, password);
+        onAuthed({ user: res.user });
       }
-      const me = await proxyApi.authMe();
-      onAuthed(me);
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : String(e2));
     } finally {

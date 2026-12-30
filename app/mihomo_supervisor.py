@@ -80,7 +80,11 @@ class MihomoSupervisor:
             self._logs.clear()
 
     def binary_available(self) -> bool:
-        return bool(shutil.which(self.binary) or os.path.isfile(self.binary))
+        if not self.binary:
+            return False
+        if shutil.which(self.binary):
+            return True
+        return os.path.isfile(self.binary) and os.access(self.binary, os.X_OK)
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -266,14 +270,21 @@ class MihomoSupervisor:
             if now - last < cooldown_sec:
                 return
             self._alert_sent[key] = now
+        sent = False
         try:
             cfg = self.store.get_settings()
             if cfg.get("ntfy_enabled"):
                 ok, info = ntfy.push(cfg, title=title, message=message, tags=tags, priority=priority)
-                if not ok:
+                if ok:
+                    sent = True
+                else:
                     self._append_log("warning", f"NTFY 告警推送未送达 ({key}): {info}")
         except Exception:
             pass
+        if not sent:
+            with self._alert_lock:
+                if self._alert_sent.get(key) == now:
+                    self._alert_sent.pop(key, None)
 
     def _read_proc_memory(self) -> tuple[int, int]:
         """Read resident set size (VmRSS) of the managed mihomo subprocess from /proc on Linux."""

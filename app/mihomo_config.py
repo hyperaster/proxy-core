@@ -14,11 +14,12 @@ import yaml
 
 ALLOWED_GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
 ALLOWED_LISTENER_TYPES = ("mixed", "socks", "http")
+ALLOWED_LB_STRATEGIES = ("consistent-hashing", "round-robin", "sticky-sessions")
 ALLOWED_MODES = ("rule", "global", "direct")
 ALLOWED_LOG_LEVELS = ("debug", "info", "warning", "error", "silent")
 BUILTIN_PROXIES = ("DIRECT", "REJECT")
 KNOWN_BUILTIN_PROXIES = frozenset({"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"})
-EXACT_FILTER_RE = re.compile(r"^\^\(\?:(.+)\)\$$")
+EXACT_FILTER_RE = re.compile(r"^\^\(\?:(.+)\)\$$", re.DOTALL)
 
 
 def _unescape_regex_literal(part: str) -> Optional[str]:
@@ -118,6 +119,49 @@ def _int_or_default(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _coerce_bool(value: Any, label: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+    raise ValueError(f"{label} 必须为布尔值")
+
+
+def _port_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{label} 端口无效")
+    try:
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError
+        port = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{label} 端口无效")
+    if port < 1 or port > 65535:
+        raise ValueError(f"{label} 端口超出范围 (1-65535)")
+    return port
+
+
+def _validate_http_url(url: str, label: str) -> str:
+    text = str(url or "").strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f"{label}包含无效控制字符")
+    try:
+        parsed = urlsplit(text)
+        host = parsed.hostname
+        _ = parsed.port
+    except ValueError as e:
+        raise ValueError(f"{label}格式无效：{e}")
+    if parsed.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError(f"{label}必须以 http:// 或 https:// 开头且包含主机名")
+    return text
 
 
 def build_exact_filter(node_names: list[str]) -> str:
@@ -402,18 +446,22 @@ class MihomoConfigManager:
             else:
                 ctrl = f"http://{ctrl}"
         try:
-            return urlsplit(ctrl).port
-        except ValueError:
-            return None
+            parsed = urlsplit(ctrl)
+            if parsed.netloc.endswith(":"):
+                raise ValueError("缺少端口")
+            port = parsed.port
+        except ValueError as e:
+            raise ValueError(f"external-controller 格式无效：{e}")
+        if port is not None and not (1 <= port <= 65535):
+            raise ValueError("external-controller 端口超出范围 (1-65535)")
+        return port
 
     def _validate_ports(self, cfg: dict[str, Any]) -> None:
         used: dict[int, str] = {}
         for key in ("mixed-port", "port", "socks-port", "redir-port", "tproxy-port"):
             val = cfg.get(key)
             if val is not None and str(val).strip() != "":
-                p = int(val)
-                if p < 1 or p > 65535:
-                    raise ValueError(f"{key} 端口超出范围 (1-65535)")
+                p = _port_int(val, key)
                 if p in used:
                     raise ValueError(f"端口 {p} 冲突：{key} 与 {used[p]} 重复")
                 used[p] = key
@@ -428,10 +476,11 @@ class MihomoConfigManager:
         seen_names: set[str] = set()
         for idx, item in enumerate(listeners):
             if not isinstance(item, dict):
-                continue
-            p = int(item.get("port", 0))
-            if p < 1 or p > 65535:
-                raise ValueError(f"入站规则 #{idx + 1} 端口无效：{p}")
+                raise ValueError(f"入站规则 #{idx + 1} 必须是键值对象")
+            p = _port_int(item.get("port"), f"入站规则 #{idx + 1}")
+            raw_type = str(item.get("type") or "").strip().lower()
+            if raw_type and raw_type not in ALLOWED_LISTENER_TYPES:
+                raise ValueError(f"入站规则 #{idx + 1} 不支持的协议：{raw_type}")
             raw_name = str(item.get("name") or "").strip()
             label = raw_name or f"listener-{idx + 1}"
             if raw_name:
@@ -482,6 +531,8 @@ class MihomoConfigManager:
             changed = False
 
             url = str(test_url or "").strip()
+            if url:
+                url = _validate_http_url(url, "测速地址")
             iv: Optional[int] = None
             if test_interval is not None:
                 iv = int(test_interval)
@@ -500,14 +551,12 @@ class MihomoConfigManager:
 
             if isinstance(core_patch, dict):
                 if "mixed_port" in core_patch:
-                    p = int(core_patch["mixed_port"])
-                    if p < 1 or p > 65535:
-                        raise ValueError("mixed-port 必须在 1-65535 之间")
+                    p = _port_int(core_patch["mixed_port"], "mixed-port")
                     if cfg.get("mixed-port") != p:
                         cfg["mixed-port"] = p
                         changed = True
                 if "allow_lan" in core_patch:
-                    val = bool(core_patch["allow_lan"])
+                    val = _coerce_bool(core_patch["allow_lan"], "allow_lan")
                     if cfg.get("allow-lan") != val:
                         cfg["allow-lan"] = val
                         changed = True
@@ -531,17 +580,17 @@ class MihomoConfigManager:
                         cfg["log-level"] = lv
                         changed = True
                 if "ipv6" in core_patch:
-                    val = bool(core_patch["ipv6"])
+                    val = _coerce_bool(core_patch["ipv6"], "ipv6")
                     if cfg.get("ipv6") != val:
                         cfg["ipv6"] = val
                         changed = True
                 if "unified_delay" in core_patch:
-                    val = bool(core_patch["unified_delay"])
+                    val = _coerce_bool(core_patch["unified_delay"], "unified_delay")
                     if cfg.get("unified-delay") != val:
                         cfg["unified-delay"] = val
                         changed = True
                 if "tcp_concurrent" in core_patch:
-                    val = bool(core_patch["tcp_concurrent"])
+                    val = _coerce_bool(core_patch["tcp_concurrent"], "tcp_concurrent")
                     if cfg.get("tcp-concurrent") != val:
                         cfg["tcp-concurrent"] = val
                         changed = True
@@ -562,7 +611,7 @@ class MihomoConfigManager:
                     )
 
                     want_cn_direct = (
-                        bool(core_patch["cn_direct"])
+                        _coerce_bool(core_patch["cn_direct"], "cn_direct")
                         if "cn_direct" in core_patch
                         else cur_cn_direct
                     )
@@ -638,8 +687,7 @@ class MihomoConfigManager:
             if not name or "/" in name or "\\" in name or any(ch.isspace() for ch in name):
                 raise ValueError("订阅名称不能为空且不可包含空格或斜杠")
             url = str(payload.get("url") or "").strip()
-            if not url.startswith(("http://", "https://")):
-                raise ValueError("订阅地址必须以 http:// 或 https:// 开头")
+            _validate_http_url(url, "订阅地址")
             try:
                 interval = max(60, int(payload.get("interval") or 3600))
             except (TypeError, ValueError):
@@ -649,8 +697,9 @@ class MihomoConfigManager:
                 hc_in = {}
             if not isinstance(hc_in, dict):
                 raise ValueError("健康检查配置必须为 JSON 对象")
-            hc_enable = bool(hc_in.get("enable", True))
+            hc_enable = _coerce_bool(hc_in.get("enable", True), "health_check.enable")
             hc_url = str(hc_in.get("url") or "https://www.gstatic.com/generate_204").strip()
+            _validate_http_url(hc_url, "健康检查地址")
             try:
                 hc_interval = max(60, int(hc_in.get("interval") or 600))
             except (TypeError, ValueError):
@@ -1056,8 +1105,7 @@ class MihomoConfigManager:
 
             if gtype in ("url-test", "fallback", "load-balance"):
                 g_url = str(payload.get("url") or "https://www.gstatic.com/generate_204").strip()
-                if not g_url.startswith(("http://", "https://")):
-                    raise ValueError("测速地址必须以 http:// 或 https:// 开头")
+                g_url = _validate_http_url(g_url, "测速地址")
                 new_group["url"] = g_url
                 try:
                     g_interval = max(30, int(payload.get("interval") or 300))
@@ -1067,7 +1115,10 @@ class MihomoConfigManager:
                 if gtype == "url-test":
                     new_group["tolerance"] = max(0, _int_or_default(payload.get("tolerance"), 50))
                 if gtype == "load-balance":
-                    new_group["strategy"] = str(payload.get("strategy") or "consistent-hashing").strip()
+                    strategy = str(payload.get("strategy") or "consistent-hashing").strip().lower()
+                    if strategy not in ALLOWED_LB_STRATEGIES:
+                        raise ValueError(f"不支持的负载均衡策略：{strategy}")
+                    new_group["strategy"] = strategy
 
             if existing_idx is not None:
                 groups[existing_idx] = new_group
@@ -1116,6 +1167,12 @@ class MihomoConfigManager:
                 old_names.add(original_name)
 
             # Sync bound listeners if provided in payload
+            if (
+                "listeners" in payload
+                and payload["listeners"] is not None
+                and not isinstance(payload["listeners"], list)
+            ):
+                raise ValueError("listeners 必须为数组")
             if "listeners" in payload and isinstance(payload["listeners"], list):
                 existing_listeners = cfg.get("listeners")
                 if not isinstance(existing_listeners, list):
@@ -1140,10 +1197,8 @@ class MihomoConfigManager:
                 ]
                 for li in payload["listeners"]:
                     if not isinstance(li, dict):
-                        continue
-                    port = int(li.get("port") or 0)
-                    if port < 1 or port > 65535:
-                        raise ValueError(f"入站端口无效：{port}")
+                        raise ValueError("监听端口配置必须为 JSON 对象")
+                    port = _port_int(li.get("port"), "入站端口")
                     raw_type = li.get("type")
                     if raw_type is None or not str(raw_type).strip():
                         raw_name = str(li.get("name") or "").strip()
@@ -1215,6 +1270,7 @@ class MihomoConfigManager:
         url = str(test_url or "").strip()
         if not url:
             return 0
+        url = _validate_http_url(url, "测速地址")
         with self._lock:
             cfg = self.load()
             changed = 0

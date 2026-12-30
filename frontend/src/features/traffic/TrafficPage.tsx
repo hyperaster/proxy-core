@@ -23,7 +23,7 @@ interface TrafficPageProps {
 }
 
 function fmtSpeed(bps: number): string {
-  if (!bps || bps <= 0) return '0 B/S';
+  if (!Number.isFinite(bps) || bps <= 0) return '0 B/S';
   const units = ['B/S', 'KB/S', 'MB/S', 'GB/S'];
   let i = 0;
   let v = bps;
@@ -35,7 +35,7 @@ function fmtSpeed(bps: number): string {
 }
 
 function fmtSize(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   let v = bytes;
@@ -67,15 +67,17 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
   const [logSearch, setLogSearch] = useState('');
 
   const inFlightRef = useRef(false);
+  const pollSeqRef = useRef(0);
   const aliveRef = useRef(true);
   const initialLoading = loading || !pollReady;
 
   const poll = useCallback(async () => {
     if (inFlightRef.current) return;
+    const seq = ++pollSeqRef.current;
     inFlightRef.current = true;
     try {
       const [tr, lg] = await Promise.all([proxyApi.traffic(), proxyApi.logs(250)]);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || seq !== pollSeqRef.current) return;
       setUp(tr.up || 0);
       setDown(tr.down || 0);
       setUpTotal(tr.upload_total || 0);
@@ -86,11 +88,13 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
       setLogs(lg.logs || []);
       setPollError(null);
     } catch (e) {
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || seq !== pollSeqRef.current) return;
       setPollError(e instanceof Error ? e.message : '流量遥测获取失败');
     } finally {
-      inFlightRef.current = false;
-      if (aliveRef.current) setPollReady(true);
+      if (seq === pollSeqRef.current) {
+        inFlightRef.current = false;
+        if (aliveRef.current) setPollReady(true);
+      }
     }
   }, []);
 
@@ -110,6 +114,8 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
     }, 2500);
     return () => {
       aliveRef.current = false;
+      pollSeqRef.current += 1;
+      inFlightRef.current = false;
       window.clearInterval(id);
     };
   }, [active, poll]);
@@ -154,6 +160,9 @@ export function TrafficPage({ active, mihomoOnline, loading = false }: TrafficPa
   const handleCloseOne = async (id: string) => {
     try {
       await proxyApi.closeConnection(id);
+      setConnections(prev => prev.filter(c => c.id !== id));
+      pollSeqRef.current += 1;
+      inFlightRef.current = false;
       await poll();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));

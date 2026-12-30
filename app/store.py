@@ -52,11 +52,18 @@ class DataStore:
             if d:
                 os.makedirs(d, exist_ok=True)
             tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(obj, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(obj, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
 
     def get_jwt_secret(self) -> str:
         with self._lock:
@@ -81,36 +88,38 @@ class DataStore:
                 return False
         return default
 
+    def _normalize_settings(self, raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raw = {}
+        out = {**DEFAULT_SETTINGS, **raw}
+        for k in ("display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic"):
+            val = out.get(k)
+            out[k] = str(val).strip() if val is not None else ""
+        if not out["test_url"]:
+            out["test_url"] = DEFAULT_SETTINGS["test_url"]
+        try:
+            out["test_interval"] = max(30, min(86400, int(out.get("test_interval", 300))))
+        except Exception:
+            out["test_interval"] = 300
+        try:
+            out["test_timeout_ms"] = max(500, min(30000, int(out.get("test_timeout_ms", 5000))))
+        except Exception:
+            out["test_timeout_ms"] = 5000
+        out["auto_reload"] = self._to_bool(out.get("auto_reload"), True)
+        out["ntfy_enabled"] = self._to_bool(out.get("ntfy_enabled"), False)
+        try:
+            out["expiry_alert_days"] = max(1, min(90, int(out.get("expiry_alert_days", 7))))
+        except Exception:
+            out["expiry_alert_days"] = 7
+        try:
+            out["traffic_alert_pct"] = max(50, min(99, int(out.get("traffic_alert_pct", 85))))
+        except Exception:
+            out["traffic_alert_pct"] = 85
+        return out
+
     def get_settings(self) -> dict[str, Any]:
         with self._lock:
-            raw = self.read_json(self.settings_path, {})
-            if not isinstance(raw, dict):
-                raw = {}
-            out = {**DEFAULT_SETTINGS, **raw}
-            for k in ("display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic"):
-                val = out.get(k)
-                out[k] = str(val).strip() if val is not None else ""
-            if not out["test_url"]:
-                out["test_url"] = DEFAULT_SETTINGS["test_url"]
-            try:
-                out["test_interval"] = max(30, min(86400, int(out.get("test_interval", 300))))
-            except Exception:
-                out["test_interval"] = 300
-            try:
-                out["test_timeout_ms"] = max(500, min(30000, int(out.get("test_timeout_ms", 5000))))
-            except Exception:
-                out["test_timeout_ms"] = 5000
-            out["auto_reload"] = self._to_bool(out.get("auto_reload"), True)
-            out["ntfy_enabled"] = self._to_bool(out.get("ntfy_enabled"), False)
-            try:
-                out["expiry_alert_days"] = max(1, min(90, int(out.get("expiry_alert_days", 7))))
-            except Exception:
-                out["expiry_alert_days"] = 7
-            try:
-                out["traffic_alert_pct"] = max(50, min(99, int(out.get("traffic_alert_pct", 85))))
-            except Exception:
-                out["traffic_alert_pct"] = 85
-            return out
+            return self._normalize_settings(self.read_json(self.settings_path, {}))
 
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict):
@@ -141,14 +150,31 @@ class DataStore:
                         raise ValueError(f"{k} 必须为整数")
                 else:
                     cur[k] = val
-            self.write_json(self.settings_path, cur)
-            return self.get_settings()
+            normalized = self._normalize_settings(cur)
+            self.write_json(self.settings_path, normalized)
+            return normalized
 
     # ==================== Single-Admin Account Store ====================
 
     def _load_users_raw(self) -> list[dict[str, Any]]:
         raw = self.read_json(self.users_path, [])
-        return raw if isinstance(raw, list) else []
+        if not isinstance(raw, list):
+            return []
+        valid: list[dict[str, Any]] = []
+        for u in raw:
+            if not isinstance(u, dict):
+                continue
+            uid = u.get("id")
+            if isinstance(uid, bool):
+                continue
+            try:
+                int(uid)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not isinstance(u.get("username"), str) or not u["username"].strip():
+                continue
+            valid.append(u)
+        return valid
 
     @staticmethod
     def _pub_user(u: dict[str, Any]) -> dict[str, Any]:
