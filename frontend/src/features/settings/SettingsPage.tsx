@@ -425,7 +425,7 @@ export function SettingsPage({
       <HeroBanner
         kicker="SECTOR 04 // SYSTEM & CORE CONTROL"
         title="SETTINGS // 系统设置"
-        desc="统一管理内核分流参数、外部展示地址、测速探测与 NTFY 通知推送。"
+        desc="统一管理内核分流参数、外部展示地址、测速探测与通知推送设置。"
         actions={
           proc?.managed ? (
             <Button variant="outline" onClick={() => void handleRestartCore()}>
@@ -469,10 +469,18 @@ export function SettingsPage({
           sub="全局 HTTP / SOCKS5 入口"
         />
         <KpiCard
-          label="ALERTS // NTFY 巡检"
+          label="NOTIFY // 推送通知"
           value={initialLoading ? '...' : ui?.ntfy_enabled ? 'ENABLED' : 'OFF'}
           tone={ui?.ntfy_enabled ? 'ok' : 'default'}
-          sub={settingsDirty ? '存在未保存的配置改动' : '内核崩毁 / 订阅到期 / 流量阈值'}
+          sub={
+            settingsDirty
+              ? '存在未保存的配置改动'
+              : ui?.ntfy_enabled
+                ? ui.notify_channel === 'email'
+                  ? '邮件转发 · 内核 / 订阅告警'
+                  : 'NTFY · 内核 / 订阅告警'
+                : '内核崩毁 / 订阅到期 / 流量阈值'
+          }
         />
       </div>
 
@@ -672,35 +680,19 @@ export function SettingsPage({
           {/* X1: Alerting & Subscription Patrol */}
           <Panel
             idx="02"
-            title="ALERTS // 通知告警设置"
+            title="NOTIFY // 通知推送设置"
             tag={
-              ui.ntfy_enabled
-                ? ui.notify_channel === 'email'
-                  ? 'EMAIL ON'
-                  : 'NTFY ON'
-                : 'DISABLED'
+              settingsDirty
+                ? 'UNSAVED'
+                : ui.ntfy_enabled
+                  ? ui.notify_channel === 'email'
+                    ? 'EMAIL'
+                    : 'NTFY'
+                  : 'OFF'
             }
-            tagTone={ui.ntfy_enabled ? 'ok' : ''}
+            tagTone={settingsDirty ? 'warn' : ui.ntfy_enabled ? 'ok' : ''}
           >
             <div className="flex flex-col gap-4">
-              <div className="flex items-center justify-between gap-3 flex-wrap p-3 border border-[var(--border)] bg-[var(--surface-2)]">
-                <div className="flex flex-col gap-0.5">
-                  <span className="text-[12.5px] font-bold text-[var(--text)]">通知推送渠道</span>
-                  <span className="text-[11.5px] text-[var(--text-3)]">
-                    选择内核异常、节点熔断及订阅临期/流量超限时的告警投递方式。
-                  </span>
-                </div>
-                <OptionGroup
-                  size="md"
-                  value={ui.notify_channel === 'email' ? 'email' : 'ntfy'}
-                  onChange={v => setUi({ ...ui, notify_channel: v as 'ntfy' | 'email' })}
-                  options={[
-                    { value: 'ntfy', label: 'NTFY 推送' },
-                    { value: 'email', label: '邮件转发' },
-                  ]}
-                />
-              </div>
-
               <PrefRow
                 title="启用通知推送"
                 desc={
@@ -717,16 +709,26 @@ export function SettingsPage({
                 }
               />
 
+              <PrefRow
+                title="通知渠道"
+                desc="单选使用 NTFY 推送或邮件转发通知。"
+                control={
+                  <OptionGroup<'ntfy' | 'email'>
+                    value={ui.notify_channel === 'email' ? 'email' : 'ntfy'}
+                    onChange={v => setUi({ ...ui, notify_channel: v })}
+                    options={[
+                      { value: 'ntfy', label: 'NTFY 推送' },
+                      { value: 'email', label: '邮件转发' },
+                    ]}
+                  />
+                }
+              />
+
               {ui.notify_channel === 'email' ? (
                 <div className="ef-anim-fade flex flex-col gap-3">
                   {ui.mail_relay_env_configured && (
-                    <div className="flex items-center gap-2 flex-wrap px-3 py-2 border border-[var(--ok)] bg-[var(--surface-2)]">
-                      <span className="ef-mono text-[11px] font-extrabold text-[var(--ok)]">
-                        RELAY READY // 已接入内网邮件中继
-                      </span>
-                      <span className="text-[11.5px] text-[var(--text-3)]">
-                        已通过环境变量预设邮件中继，填写接收邮箱即可使用。
-                      </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="ef-tag ok">RELAY READY // 已接入内网邮件中继</span>
                     </div>
                   )}
 
@@ -735,20 +737,19 @@ export function SettingsPage({
                   >
                     <Field
                       label="通知接收邮箱"
+                      type="email"
                       required
                       value={ui.mail_to || ''}
                       onChange={e => setUi({ ...ui, mail_to: e.target.value })}
-                      placeholder="alerts@example.com"
-                      hint="接收告警邮件的目标邮箱地址，多个邮箱可用英文逗号分隔。"
+                      hint="接收通知的目标邮箱地址，多个地址用英文逗号分隔。"
                     />
                     {!ui.mail_relay_env_configured && (
                       <Field
-                        label="中继 / SMTP 地址"
+                        label="中继服务地址"
                         required
                         value={ui.mail_relay_host || ''}
                         onChange={e => setUi({ ...ui, mail_relay_host: e.target.value })}
-                        placeholder="postfix-host:587"
-                        hint="格式为 host:port，内网无认证中继通常为 25 或 587 端口。"
+                        hint="填写内网邮件中继或外部 SMTP 服务器地址与端口。"
                       />
                     )}
                   </div>
@@ -759,7 +760,7 @@ export function SettingsPage({
                       onClick={() => setShowAdvancedMail(prev => !prev)}
                       className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--surface-3)]"
                     >
-                      <span className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">
+                      <span className="text-[12px] font-bold text-[var(--text-2)]">
                         高级 SMTP 选项
                       </span>
                       <span className="ef-mono text-[11px] text-[var(--text-3)]">
@@ -769,20 +770,21 @@ export function SettingsPage({
 
                     {showAdvancedMail && (
                       <div className="ef-anim-fade p-3 border-t border-[var(--border)] flex flex-col gap-3">
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-[12.5px] font-bold text-[var(--text)]">加密模式</label>
-                          <OptionGroup
-                            value={ui.mail_security || 'none'}
-                            onChange={v =>
-                              setUi({ ...ui, mail_security: v as 'none' | 'starttls' | 'ssl' })
-                            }
-                            options={[
-                              { value: 'none', label: '无加密（内网中继）' },
-                              { value: 'starttls', label: 'STARTTLS' },
-                              { value: 'ssl', label: 'SSL/TLS' },
-                            ]}
-                          />
-                        </div>
+                        <PrefRow
+                          title="加密模式"
+                          desc="内网邮件中继通常选择无加密，外部 SMTP 按服务商要求选择。"
+                          control={
+                            <OptionGroup<'none' | 'starttls' | 'ssl'>
+                              value={ui.mail_security || 'none'}
+                              onChange={v => setUi({ ...ui, mail_security: v })}
+                              options={[
+                                { value: 'none', label: '无加密（内网中继）' },
+                                { value: 'starttls', label: 'STARTTLS' },
+                                { value: 'ssl', label: 'SSL/TLS' },
+                              ]}
+                            />
+                          }
+                        />
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                           {ui.mail_relay_env_configured && (
@@ -791,8 +793,7 @@ export function SettingsPage({
                               optional
                               value={ui.mail_relay_host || ''}
                               onChange={e => setUi({ ...ui, mail_relay_host: e.target.value })}
-                              placeholder="postfix-host:587"
-                              hint="留空则使用环境变量预设的内网中继。"
+                              hint="留空沿用环境变量配置的内网邮件中继。"
                             />
                           )}
                           <Field
@@ -800,19 +801,25 @@ export function SettingsPage({
                             optional
                             value={ui.mail_from || ''}
                             onChange={e => setUi({ ...ui, mail_from: e.target.value })}
-                            placeholder="noreply@example.com"
                             hint={
                               ui.mail_from_env_configured
-                                ? '环境变量已预设发件人，留空将沿用默认发件人。'
-                                : '留空则由中继或默认发件人自动补全。'
+                                ? '已配置环境变量发件人，留空即沿用。'
+                                : '留空默认复用首个收件邮箱地址。'
                             }
+                          />
+                          <Field
+                            label="主题前缀"
+                            optional
+                            value={ui.mail_subject_prefix || ''}
+                            onChange={e => setUi({ ...ui, mail_subject_prefix: e.target.value })}
+                            hint="附加在通知邮件标题最前方的标识前缀。"
                           />
                           <Field
                             label="SMTP 账号"
                             optional
                             value={ui.mail_username || ''}
                             onChange={e => setUi({ ...ui, mail_username: e.target.value })}
-                            hint="仅在外部 SMTP 服务器要求认证时填写。"
+                            hint="仅外部 SMTP 服务器需要鉴权时填写。"
                           />
                           <Field
                             label="SMTP 密码"
@@ -821,14 +828,6 @@ export function SettingsPage({
                             value={ui.mail_password || ''}
                             onChange={e => setUi({ ...ui, mail_password: e.target.value })}
                             hint="已配置的密码以 ******** 掩码显示，未改动保存时保留原值；清空保存将移除密码。"
-                          />
-                          <Field
-                            label="主题前缀"
-                            optional
-                            value={ui.mail_subject_prefix || ''}
-                            onChange={e => setUi({ ...ui, mail_subject_prefix: e.target.value })}
-                            placeholder="[PROXY HUB]"
-                            hint="附加在告警邮件标题最前方的标识前缀。"
                           />
                         </div>
                       </div>
@@ -902,11 +901,7 @@ export function SettingsPage({
                         : !ui.ntfy_topic.trim() || (!ui.ntfy_host.trim() && !ui.ntfy_base.trim()))
                     }
                   >
-                    {testingNtfy
-                      ? '发送中...'
-                      : ui.notify_channel === 'email'
-                        ? '发送测试邮件'
-                        : '发送测试通知'}
+                    {testingNtfy ? '发送中...' : '发送测试通知'}
                   </Button>
                   <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
                     {savingSettings ? '保存中...' : 'APPLY // 保存'}

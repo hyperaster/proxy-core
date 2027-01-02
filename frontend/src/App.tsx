@@ -245,15 +245,22 @@ function ProxyHubWorkspace({
     () => [
       { label: 'ENGINE', value: 'MIHOMO + PYTHON' },
       { label: 'UI', value: 'REACT 19' },
-      { label: 'STREAM', value: overview?.ui_settings?.ntfy_enabled ? 'NTFY' : 'NONE' },
+      {
+        label: 'STREAM',
+        value: overview?.ui_settings?.ntfy_enabled
+          ? overview.ui_settings.notify_channel === 'email'
+            ? 'EMAIL'
+            : 'NTFY'
+          : 'NONE',
+      },
     ],
-    [overview?.ui_settings?.ntfy_enabled],
+    [overview?.ui_settings?.ntfy_enabled, overview?.ui_settings?.notify_channel],
   );
 
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.8"
+      brandVersion="V0.3.9"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
