@@ -253,7 +253,7 @@ function ProxyHubWorkspace({
   return (
     <AppShell
       brandTitle="PROXY HUB"
-      brandVersion="V0.3.7"
+      brandVersion="V0.3.8"
       brandSub="ENDFIELD // MULTI-PORT MIHOMO GATEWAY"
       navItems={NAV_ITEMS}
       activeTab={activeTab}

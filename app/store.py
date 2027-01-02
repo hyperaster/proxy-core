@@ -13,7 +13,7 @@ DEFAULT_SETTINGS = {
     "display_host": "",
     "test_url": "https://www.gstatic.com/generate_204",
     "test_interval": 300,
-    "test_timeout_ms": 5000,
+    "test_timeout_ms": 3000,
     "auto_reload": True,
     "ntfy_enabled": False,
     "ntfy_host": "",
@@ -22,7 +22,21 @@ DEFAULT_SETTINGS = {
     "ntfy_topic": "",
     "expiry_alert_days": 7,
     "traffic_alert_pct": 85,
+    "failover_watchdog_enabled": True,
+    "failover_probe_interval": 15,
+    "failover_max_fails": 2,
+    "notify_channel": "ntfy",
+    "mail_to": "",
+    "mail_relay_host": "",
+    "mail_from": "",
+    "mail_security": "none",
+    "mail_username": "",
+    "mail_password": "",
+    "mail_subject_prefix": "[PROXY HUB]",
 }
+
+ALLOWED_NOTIFY_CHANNELS = ("ntfy", "email")
+ALLOWED_MAIL_SECURITIES = ("none", "starttls", "ssl", "tls")
 
 
 def now_iso() -> str:
@@ -92,9 +106,28 @@ class DataStore:
         if not isinstance(raw, dict):
             raw = {}
         out = {**DEFAULT_SETTINGS, **raw}
-        for k in ("display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic"):
+        for k in (
+            "display_host",
+            "test_url",
+            "ntfy_host",
+            "ntfy_base",
+            "ntfy_token",
+            "ntfy_topic",
+            "mail_to",
+            "mail_relay_host",
+            "mail_from",
+            "mail_username",
+        ):
             val = out.get(k)
             out[k] = str(val).strip() if val is not None else ""
+        if out.get("mail_password") is None:
+            out["mail_password"] = ""
+        else:
+            out["mail_password"] = str(out["mail_password"])
+        if raw.get("mail_subject_prefix") is None:
+            out["mail_subject_prefix"] = DEFAULT_SETTINGS["mail_subject_prefix"]
+        else:
+            out["mail_subject_prefix"] = str(raw["mail_subject_prefix"]).strip()
         if not out["test_url"]:
             out["test_url"] = DEFAULT_SETTINGS["test_url"]
         try:
@@ -102,11 +135,20 @@ class DataStore:
         except Exception:
             out["test_interval"] = 300
         try:
-            out["test_timeout_ms"] = max(500, min(30000, int(out.get("test_timeout_ms", 5000))))
+            out["test_timeout_ms"] = max(500, min(30000, int(out.get("test_timeout_ms", 3000))))
         except Exception:
-            out["test_timeout_ms"] = 5000
+            out["test_timeout_ms"] = 3000
         out["auto_reload"] = self._to_bool(out.get("auto_reload"), True)
         out["ntfy_enabled"] = self._to_bool(out.get("ntfy_enabled"), False)
+        out["failover_watchdog_enabled"] = self._to_bool(out.get("failover_watchdog_enabled"), True)
+        try:
+            out["failover_probe_interval"] = max(10, min(120, int(out.get("failover_probe_interval", 15))))
+        except Exception:
+            out["failover_probe_interval"] = 15
+        try:
+            out["failover_max_fails"] = max(1, min(5, int(out.get("failover_max_fails", 2))))
+        except Exception:
+            out["failover_max_fails"] = 2
         try:
             out["expiry_alert_days"] = max(1, min(90, int(out.get("expiry_alert_days", 7))))
         except Exception:
@@ -115,6 +157,12 @@ class DataStore:
             out["traffic_alert_pct"] = max(50, min(99, int(out.get("traffic_alert_pct", 85))))
         except Exception:
             out["traffic_alert_pct"] = 85
+        ch = str(out.get("notify_channel") or "ntfy").strip().lower()
+        out["notify_channel"] = ch if ch in ALLOWED_NOTIFY_CHANNELS else "ntfy"
+        raw_sec = str(raw.get("mail_security") or "").strip().lower()
+        if not raw_sec:
+            raw_sec = os.environ.get("MAIL_SECURITY", "").strip().lower()
+        out["mail_security"] = raw_sec if raw_sec in ALLOWED_MAIL_SECURITIES else "none"
         return out
 
     def get_settings(self) -> dict[str, Any]:
@@ -124,24 +172,61 @@ class DataStore:
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict):
             raise ValueError("配置更新必须为 JSON 对象")
+        bool_keys = ("auto_reload", "ntfy_enabled", "failover_watchdog_enabled")
+        str_keys = (
+            "display_host",
+            "test_url",
+            "ntfy_host",
+            "ntfy_base",
+            "ntfy_token",
+            "ntfy_topic",
+            "notify_channel",
+            "mail_to",
+            "mail_relay_host",
+            "mail_from",
+            "mail_security",
+            "mail_username",
+            "mail_password",
+            "mail_subject_prefix",
+        )
+        int_keys = (
+            "test_interval",
+            "test_timeout_ms",
+            "expiry_alert_days",
+            "traffic_alert_pct",
+            "failover_probe_interval",
+            "failover_max_fails",
+        )
         with self._lock:
             cur = self.get_settings()
             for k in DEFAULT_SETTINGS:
                 if k not in patch:
                     continue
                 val = patch[k]
-                if k in ("auto_reload", "ntfy_enabled"):
+                if k in bool_keys:
                     if not isinstance(val, bool):
                         raise ValueError(f"{k} 必须为布尔值")
                     cur[k] = val
-                elif k in ("display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic"):
+                elif k in str_keys:
                     if val is None:
                         cur[k] = ""
                     elif not isinstance(val, str):
                         raise ValueError(f"{k} 必须为字符串")
+                    elif k == "mail_password":
+                        cur[k] = val
+                    elif k == "notify_channel":
+                        ch = val.strip().lower() or "ntfy"
+                        if ch not in ALLOWED_NOTIFY_CHANNELS:
+                            raise ValueError("通知渠道仅支持 ntfy 或 email")
+                        cur[k] = ch
+                    elif k == "mail_security":
+                        sec = val.strip().lower() or "none"
+                        if sec not in ALLOWED_MAIL_SECURITIES:
+                            raise ValueError("邮件加密方式仅支持 none、starttls、ssl 或 tls")
+                        cur[k] = sec
                     else:
                         cur[k] = val.strip()
-                elif k in ("test_interval", "test_timeout_ms", "expiry_alert_days", "traffic_alert_pct"):
+                elif k in int_keys:
                     if isinstance(val, bool):
                         raise ValueError(f"{k} 必须为整数")
                     try:

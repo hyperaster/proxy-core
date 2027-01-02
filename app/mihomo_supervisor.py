@@ -50,6 +50,7 @@ class MihomoSupervisor:
         self._sup_thread: Optional[threading.Thread] = None
         self._traffic_thread: Optional[threading.Thread] = None
         self._patrol_thread: Optional[threading.Thread] = None
+        self._watchdog_thread: Optional[threading.Thread] = None
 
         self._logs: collections.deque[dict[str, str]] = collections.deque(maxlen=500)
         self._logs_lock = threading.Lock()
@@ -61,6 +62,9 @@ class MihomoSupervisor:
         self._restart_count: int = 0
         self._alert_sent: dict[str, float] = {}
         self._alert_lock = threading.Lock()
+        self._watchdog_lock = threading.Lock()
+        self._watchdog_run_lock = threading.Lock()
+        self._watchdog_state: dict[str, dict[str, Any]] = {}
 
     def _append_log(self, level: str, payload: str) -> None:
         line = payload.strip()
@@ -104,6 +108,10 @@ class MihomoSupervisor:
             target=self._patrol_loop, name="mihomo-patrol", daemon=True
         )
         self._patrol_thread.start()
+        self._watchdog_thread = threading.Thread(
+            target=self._failover_watchdog_loop, name="mihomo-watchdog", daemon=True
+        )
+        self._watchdog_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -111,6 +119,8 @@ class MihomoSupervisor:
         self._terminate_proc()
         if self._sup_thread and self._sup_thread.is_alive():
             self._sup_thread.join(timeout=4)
+        if self._watchdog_thread and self._watchdog_thread.is_alive():
+            self._watchdog_thread.join(timeout=2)
         if self.traffic_store is not None:
             try:
                 self.traffic_store.flush()
@@ -278,7 +288,8 @@ class MihomoSupervisor:
                 if ok:
                     sent = True
                 else:
-                    self._append_log("warning", f"NTFY 告警推送未送达 ({key}): {info}")
+                    ch = str(cfg.get("notify_channel") or "ntfy").strip().lower()
+                    self._append_log("warning", f"告警推送 ({ch}) 未送达 ({key}): {info}")
         except Exception:
             pass
         if not sent:
@@ -448,6 +459,204 @@ class MihomoSupervisor:
                     self._patrol_providers_once()
                 except Exception as e:
                     self._append_log("warning", f"订阅巡检异常: {e}")
+
+    def _watchdog_settings(self) -> tuple[bool, int, int, str, int]:
+        cfg = self.store.get_settings() if self.store is not None else {}
+        enabled = bool(cfg.get("failover_watchdog_enabled", True))
+        try:
+            interval = max(10, min(120, int(cfg.get("failover_probe_interval", 15))))
+        except (TypeError, ValueError):
+            interval = 15
+        try:
+            max_fails = max(1, min(5, int(cfg.get("failover_max_fails", 2))))
+        except (TypeError, ValueError):
+            max_fails = 2
+        test_url = str(cfg.get("test_url") or "https://www.gstatic.com/generate_204").strip()
+        if not test_url:
+            test_url = "https://www.gstatic.com/generate_204"
+        try:
+            timeout_ms = max(500, min(15000, int(cfg.get("test_timeout_ms", 3000))))
+        except (TypeError, ValueError):
+            timeout_ms = 3000
+        return enabled, interval, max_fails, test_url, timeout_ms
+
+    @staticmethod
+    def _default_watchdog_entry() -> dict[str, Any]:
+        return {
+            "fail_streak": 0,
+            "switch_count": 0,
+            "last_switch_at": "",
+            "last_switch_from": "",
+            "last_switch_to": "",
+        }
+
+    def get_watchdog_status(self) -> dict[str, Any]:
+        enabled, interval, max_fails, _, _ = self._watchdog_settings()
+        with self._watchdog_lock:
+            groups_copy = {k: dict(v) for k, v in self._watchdog_state.items()}
+        return {
+            "enabled": enabled,
+            "probe_interval": interval,
+            "max_fails": max_fails,
+            "groups": groups_copy,
+        }
+
+    def _run_watchdog_once(self) -> None:
+        if not self._watchdog_run_lock.acquire(blocking=False):
+            return
+        try:
+            enabled, _, max_fails, test_url, timeout_ms = self._watchdog_settings()
+            if not enabled:
+                return
+
+            try:
+                p_resp = self.get_proxies()
+            except MihomoError:
+                return
+            runtime_proxies = p_resp.get("proxies") if isinstance(p_resp, dict) else None
+            if not isinstance(runtime_proxies, dict):
+                return
+
+            cfg_groups = self.cfg_mgr.list_groups()
+            eligible_names = {
+                str(g["name"])
+                for g in cfg_groups
+                if g.get("type") in ("url-test", "fallback")
+            }
+            with self._watchdog_lock:
+                for stale in [k for k in self._watchdog_state if k not in eligible_names]:
+                    self._watchdog_state.pop(stale, None)
+
+            builtin_skip = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+            for g in cfg_groups:
+                if self._stop_event.is_set():
+                    break
+                if g.get("type") not in ("url-test", "fallback"):
+                    continue
+                gname = str(g["name"])
+                rt = runtime_proxies.get(gname)
+                if not isinstance(rt, dict):
+                    continue
+                all_nodes = rt.get("all")
+                if not isinstance(all_nodes, list) or len(all_nodes) < 2:
+                    continue
+                now_node = str(rt.get("now") or "").strip()
+                if not now_node or now_node.upper() in builtin_skip:
+                    continue
+
+                probe_ok = False
+                try:
+                    d_resp = self.test_proxy_delay(now_node, test_url, timeout_ms)
+                    delay_val = int(d_resp.get("delay") or 0) if isinstance(d_resp, dict) else 0
+                    if delay_val > 0:
+                        probe_ok = True
+                except Exception:
+                    probe_ok = False
+
+                if probe_ok:
+                    with self._watchdog_lock:
+                        entry = self._watchdog_state.setdefault(gname, self._default_watchdog_entry())
+                        entry["fail_streak"] = 0
+                    continue
+
+                with self._watchdog_lock:
+                    entry = self._watchdog_state.setdefault(gname, self._default_watchdog_entry())
+                    entry["fail_streak"] = int(entry.get("fail_streak", 0)) + 1
+                    cur_streak = entry["fail_streak"]
+
+                if cur_streak < max_fails:
+                    continue
+
+                self._append_log(
+                    "warning",
+                    f"Watchdog 探测策略组「{gname}」当前节点 {now_node} 连续 {cur_streak} 次失败，触发全组实时重测",
+                )
+                delays: dict[str, Any] = {}
+                try:
+                    raw_delays = self.test_group_delay(gname, test_url, timeout_ms)
+                    if isinstance(raw_delays, dict):
+                        delays = raw_delays
+                except MihomoError as e:
+                    if e.status not in (408, 504):
+                        self._append_log("warning", f"Watchdog 触发策略组「{gname}」全组重测异常: {e}")
+                        continue
+                    delays = {}
+                except Exception as e:
+                    self._append_log("warning", f"Watchdog 触发策略组「{gname}」全组重测异常: {e}")
+                    continue
+
+                alive_delays: dict[str, int] = {}
+                for nkey, nval in delays.items():
+                    try:
+                        dv = int(nval)
+                    except (TypeError, ValueError):
+                        continue
+                    if dv > 0:
+                        alive_delays[str(nkey)] = dv
+
+                new_now = ""
+                try:
+                    after_resp = self.get_proxies()
+                    after_proxies = after_resp.get("proxies") if isinstance(after_resp, dict) else {}
+                    after_rt = after_proxies.get(gname) if isinstance(after_proxies, dict) else None
+                    if isinstance(after_rt, dict):
+                        new_now = str(after_rt.get("now") or "").strip()
+                except Exception:
+                    new_now = ""
+
+                if new_now and new_now != now_node:
+                    new_delay = alive_delays.get(new_now)
+                    delay_note = f" ({new_delay}ms)" if new_delay else ""
+                    self._append_log(
+                        "info",
+                        f"Watchdog 故障转移：策略组「{gname}」已切换 {now_node} → {new_now}{delay_note}",
+                    )
+                    now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    with self._watchdog_lock:
+                        entry = self._watchdog_state.setdefault(gname, self._default_watchdog_entry())
+                        entry["fail_streak"] = 0
+                        entry["switch_count"] = int(entry.get("switch_count", 0)) + 1
+                        entry["last_switch_at"] = now_ts
+                        entry["last_switch_from"] = now_node
+                        entry["last_switch_to"] = new_now
+                elif not alive_delays:
+                    self._append_log(
+                        "error",
+                        f"Watchdog 告警：策略组「{gname}」全组节点均超时不可用（当前节点 {now_node}）",
+                    )
+                    with self._watchdog_lock:
+                        entry = self._watchdog_state.setdefault(gname, self._default_watchdog_entry())
+                        entry["fail_streak"] = 0
+                    self._notify_alert(
+                        key=f"watchdog-group-down-{gname}",
+                        cooldown_sec=300.0,
+                        title=f"PROXY HUB // 策略组「{gname}」全节点不可用",
+                        message=(
+                            f"策略组 {gname} 当前节点 {now_node} 连续 {cur_streak} 次探测超时，"
+                            "全组重测后所有节点均无响应，请检查订阅节点或上游网络。"
+                        ),
+                        tags="warning,rotating_light",
+                        priority=4,
+                    )
+                else:
+                    with self._watchdog_lock:
+                        entry = self._watchdog_state.setdefault(gname, self._default_watchdog_entry())
+                        entry["fail_streak"] = 0
+        finally:
+            self._watchdog_run_lock.release()
+
+    def _failover_watchdog_loop(self) -> None:
+        """Active failover watchdog: probes active `now` node of smart groups and triggers group retest on blackhole."""
+        if self._stop_event.wait(5.0):
+            return
+        while not self._stop_event.is_set():
+            try:
+                self._run_watchdog_once()
+            except Exception as e:
+                self._append_log("warning", f"Watchdog 巡检异常: {e}")
+            _, interval, _, _, _ = self._watchdog_settings()
+            if self._stop_event.wait(float(interval)):
+                break
 
     def get_traffic_snapshot(self) -> dict[str, int]:
         with self._traffic_lock:

@@ -26,15 +26,27 @@ interface SettingsPageProps {
 
 const NTFY_TOKEN_MASK = '********';
 
-function normalizeUiSettings(next: UiSettings): { ui: UiSettings; rawToken: string | null } {
+function normalizeUiSettings(next: UiSettings): {
+  ui: UiSettings;
+  rawToken: string | null;
+  rawMailPassword: string | null;
+} {
   const token = next.ntfy_token || '';
-  if (!token || token === NTFY_TOKEN_MASK) {
-    return {
-      ui: { ...next, ntfy_token: token === NTFY_TOKEN_MASK ? NTFY_TOKEN_MASK : '' },
-      rawToken: null,
-    };
-  }
-  return { ui: { ...next, ntfy_token: NTFY_TOKEN_MASK }, rawToken: token };
+  const rawToken = !token || token === NTFY_TOKEN_MASK ? null : token;
+  const mailPw = next.mail_password || '';
+  const rawMailPassword = !mailPw || mailPw === NTFY_TOKEN_MASK ? null : mailPw;
+  return {
+    ui: {
+      ...next,
+      ntfy_token: token ? NTFY_TOKEN_MASK : '',
+      mail_password: mailPw ? NTFY_TOKEN_MASK : '',
+      notify_channel: next.notify_channel === 'email' ? 'email' : 'ntfy',
+      mail_security:
+        next.mail_security === 'starttls' || next.mail_security === 'ssl' ? next.mail_security : 'none',
+    },
+    rawToken,
+    rawMailPassword,
+  };
 }
 
 function fmtUptime(sec: number): string {
@@ -62,8 +74,11 @@ export function SettingsPage({
   const [savedCore, setSavedCore] = useState<CoreSettings | null>(null);
   const [mixedPortDraft, setMixedPortDraft] = useState('7890');
   const [testIntervalDraft, setTestIntervalDraft] = useState('300');
+  const [failoverProbeIntervalDraft, setFailoverProbeIntervalDraft] = useState('15');
+  const [failoverMaxFailsDraft, setFailoverMaxFailsDraft] = useState('2');
   const [expiryDaysDraft, setExpiryDaysDraft] = useState('7');
   const [trafficPctDraft, setTrafficPctDraft] = useState('85');
+  const [showAdvancedMail, setShowAdvancedMail] = useState(false);
   const [ui, setUi] = useState<UiSettings | null>(null);
   const [savedUi, setSavedUi] = useState<UiSettings | null>(null);
   const [proc, setProc] = useState<ProcessStatus | null>(null);
@@ -73,6 +88,7 @@ export function SettingsPage({
   const [testingNtfy, setTestingNtfy] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const rawTokenRef = useRef<string | null>(null);
+  const rawMailPasswordRef = useRef<string | null>(null);
   const restartTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -92,9 +108,12 @@ export function SettingsPage({
       setSavedCore(st.core);
       setMixedPortDraft(String(st.core.mixed_port));
       setTestIntervalDraft(String(st.ui.test_interval || 300));
+      setFailoverProbeIntervalDraft(String(st.ui.failover_probe_interval ?? 15));
+      setFailoverMaxFailsDraft(String(st.ui.failover_max_fails ?? 2));
       setExpiryDaysDraft(String(st.ui.expiry_alert_days ?? 7));
       setTrafficPctDraft(String(st.ui.traffic_alert_pct ?? 85));
       rawTokenRef.current = normalizedUi.rawToken;
+      rawMailPasswordRef.current = normalizedUi.rawMailPassword;
       setUi(normalizedUi.ui);
       setSavedUi(normalizedUi.ui);
       setProc(st.process);
@@ -155,12 +174,25 @@ export function SettingsPage({
     return (
       mixedPortDraft !== String(savedCore.mixed_port) ||
       testIntervalDraft !== String(savedUi.test_interval || 300) ||
+      failoverProbeIntervalDraft !== String(savedUi.failover_probe_interval ?? 15) ||
+      failoverMaxFailsDraft !== String(savedUi.failover_max_fails ?? 2) ||
       expiryDaysDraft !== String(savedUi.expiry_alert_days ?? 7) ||
       trafficPctDraft !== String(savedUi.traffic_alert_pct ?? 85) ||
       JSON.stringify(core) !== JSON.stringify(savedCore) ||
       JSON.stringify(ui) !== JSON.stringify(savedUi)
     );
-  }, [core, savedCore, ui, savedUi, mixedPortDraft, testIntervalDraft, expiryDaysDraft, trafficPctDraft]);
+  }, [
+    core,
+    savedCore,
+    ui,
+    savedUi,
+    mixedPortDraft,
+    testIntervalDraft,
+    failoverProbeIntervalDraft,
+    failoverMaxFailsDraft,
+    expiryDaysDraft,
+    trafficPctDraft,
+  ]);
 
   useEffect(() => {
     onDirtyChange?.(settingsDirty);
@@ -196,6 +228,18 @@ export function SettingsPage({
       toast('测速间隔必须为 30-86400 之间的整数（秒）');
       return;
     }
+    const probeTrim = failoverProbeIntervalDraft.trim();
+    const probeNum = Number(probeTrim);
+    if (!probeTrim || !Number.isInteger(probeNum) || probeNum < 10 || probeNum > 120) {
+      toast('活跃节点探测间隔必须为 10-120 之间的整数（秒）');
+      return;
+    }
+    const maxFailsTrim = failoverMaxFailsDraft.trim();
+    const maxFailsNum = Number(maxFailsTrim);
+    if (!maxFailsTrim || !Number.isInteger(maxFailsNum) || maxFailsNum < 1 || maxFailsNum > 5) {
+      toast('连续超时触发切换次数必须为 1-5 之间的整数');
+      return;
+    }
     const expDays = Number(expiryDaysDraft.trim());
     if (!Number.isInteger(expDays) || expDays < 1 || expDays > 90) {
       toast('到期预警天数必须为 1-90 之间的整数');
@@ -206,13 +250,27 @@ export function SettingsPage({
       toast('流量告警阈值必须为 50-99 之间的整数（%）');
       return;
     }
-    if (ui.ntfy_enabled && !ui.ntfy_topic.trim()) {
-      toast('启用 NTFY 通知前请填写推送目标话题');
-      return;
-    }
-    if (ui.ntfy_enabled && !ui.ntfy_host.trim() && !ui.ntfy_base.trim()) {
-      toast('启用 NTFY 通知前请至少填写一个服务地址（内网直连或公网备用）');
-      return;
+    const activeChannel = ui.notify_channel === 'email' ? 'email' : 'ntfy';
+    if (ui.ntfy_enabled) {
+      if (activeChannel === 'email') {
+        if (!ui.mail_to?.trim()) {
+          toast('启用邮件通知前请填写通知接收邮箱');
+          return;
+        }
+        if (!ui.mail_relay_env_configured && !ui.mail_relay_host?.trim()) {
+          toast('启用邮件通知前请填写中继 / SMTP 地址');
+          return;
+        }
+      } else {
+        if (!ui.ntfy_topic.trim()) {
+          toast('启用 NTFY 通知前请填写推送目标话题');
+          return;
+        }
+        if (!ui.ntfy_host.trim() && !ui.ntfy_base.trim()) {
+          toast('启用 NTFY 通知前请至少填写一个服务地址（内网直连或公网备用）');
+          return;
+        }
+      }
     }
     setSavingSettings(true);
     try {
@@ -220,10 +278,23 @@ export function SettingsPage({
       const nextCorePayload: Partial<CoreSettings> = { ...coreRest, mixed_port: portNum };
       const outgoingToken =
         ui.ntfy_token === NTFY_TOKEN_MASK ? (rawTokenRef.current ?? NTFY_TOKEN_MASK) : ui.ntfy_token;
+      const outgoingMailPassword =
+        ui.mail_password === NTFY_TOKEN_MASK
+          ? (rawMailPasswordRef.current ?? NTFY_TOKEN_MASK)
+          : (ui.mail_password ?? '');
+      const {
+        mail_relay_env_configured: _omitRelayEnv,
+        mail_from_env_configured: _omitFromEnv,
+        mail_has_password: _omitHasPw,
+        ...uiRest
+      } = ui;
       const nextUiPayload: UiSettings = {
-        ...ui,
+        ...uiRest,
         ntfy_token: outgoingToken,
+        mail_password: outgoingMailPassword,
         test_interval: ivNum,
+        failover_probe_interval: probeNum,
+        failover_max_fails: maxFailsNum,
         expiry_alert_days: expDays,
         traffic_alert_pct: trPct,
       };
@@ -233,9 +304,12 @@ export function SettingsPage({
       setSavedCore(res.core);
       setMixedPortDraft(String(res.core.mixed_port));
       setTestIntervalDraft(String(res.ui.test_interval || 300));
+      setFailoverProbeIntervalDraft(String(res.ui.failover_probe_interval ?? 15));
+      setFailoverMaxFailsDraft(String(res.ui.failover_max_fails ?? 2));
       setExpiryDaysDraft(String(res.ui.expiry_alert_days ?? 7));
       setTrafficPctDraft(String(res.ui.traffic_alert_pct ?? 85));
       rawTokenRef.current = normalizedUi.rawToken;
+      rawMailPasswordRef.current = normalizedUi.rawMailPassword;
       setUi(normalizedUi.ui);
       setSavedUi(normalizedUi.ui);
       if (res.reload && !res.reload.reloaded && res.reload.error) {
@@ -257,6 +331,42 @@ export function SettingsPage({
 
   const handleTestNtfy = async () => {
     if (!ui) return;
+    const activeChannel = ui.notify_channel === 'email' ? 'email' : 'ntfy';
+    if (activeChannel === 'email') {
+      if (!ui.mail_to?.trim()) {
+        toast('请填写通知接收邮箱');
+        return;
+      }
+      if (!ui.mail_relay_env_configured && !ui.mail_relay_host?.trim()) {
+        toast('请填写中继 / SMTP 地址');
+        return;
+      }
+      const mailPwForTest =
+        ui.mail_password === NTFY_TOKEN_MASK
+          ? (rawMailPasswordRef.current ?? NTFY_TOKEN_MASK)
+          : (ui.mail_password ?? '');
+      setTestingNtfy(true);
+      try {
+        const res = await proxyApi.testNtfy({
+          ntfy_enabled: true,
+          notify_channel: 'email',
+          mail_to: ui.mail_to,
+          mail_relay_host: ui.mail_relay_host,
+          mail_from: ui.mail_from,
+          mail_security: ui.mail_security || 'none',
+          mail_username: ui.mail_username,
+          mail_password: mailPwForTest,
+          mail_subject_prefix: ui.mail_subject_prefix,
+        });
+        toast(res.message || '测试邮件已发送');
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e));
+      } finally {
+        setTestingNtfy(false);
+      }
+      return;
+    }
+
     if (!ui.ntfy_topic.trim()) {
       toast('请填写推送目标话题');
       return;
@@ -271,6 +381,7 @@ export function SettingsPage({
     try {
       const res = await proxyApi.testNtfy({
         ntfy_enabled: true,
+        notify_channel: 'ntfy',
         ntfy_host: ui.ntfy_host,
         ntfy_base: ui.ntfy_base,
         ntfy_token: tokenForTest,
@@ -481,9 +592,25 @@ export function SettingsPage({
                     />
                   }
                 />
+
+                <PrefRow
+                  title="主动故障转移看门狗"
+                  desc={
+                    <>
+                      <div>开启：持续探测智能优选组当前节点，连续超时自动秒级切走</div>
+                      <div>关闭：仅依赖内核定时测速周期切换</div>
+                    </>
+                  }
+                  control={
+                    <Switch
+                      checked={ui.failover_watchdog_enabled ?? true}
+                      onCheckedChange={v => setUi({ ...ui, failover_watchdog_enabled: v })}
+                    />
+                  }
+                />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 <Field
                   label="默认混合端口"
                   type="number"
@@ -509,7 +636,21 @@ export function SettingsPage({
                   type="number"
                   value={testIntervalDraft}
                   onChange={e => setTestIntervalDraft(e.target.value)}
-                  hint="单位为秒，保存后同步至全部自动测速与容灾策略组。"
+                  hint="单位为秒，保存后同步至全部智能优选与均衡策略组。"
+                />
+                <Field
+                  label="活跃节点探测间隔 (秒)"
+                  type="number"
+                  value={failoverProbeIntervalDraft}
+                  onChange={e => setFailoverProbeIntervalDraft(e.target.value)}
+                  hint="看门狗健康检查周期，范围 10-120 秒。"
+                />
+                <Field
+                  label="连续超时触发切换次数"
+                  type="number"
+                  value={failoverMaxFailsDraft}
+                  onChange={e => setFailoverMaxFailsDraft(e.target.value)}
+                  hint="连续探测失败达到该次数后立即切走，范围 1-5。"
                 />
               </div>
 
@@ -528,20 +669,44 @@ export function SettingsPage({
             </div>
           </Panel>
 
-          {/* X1: NTFY Alerting & Subscription Patrol */}
+          {/* X1: Alerting & Subscription Patrol */}
           <Panel
             idx="02"
-            title="NTFY // 通知推送设置"
-            tag={ui.ntfy_enabled ? 'ENABLED' : 'DISABLED'}
+            title="ALERTS // 通知告警设置"
+            tag={
+              ui.ntfy_enabled
+                ? ui.notify_channel === 'email'
+                  ? 'EMAIL ON'
+                  : 'NTFY ON'
+                : 'DISABLED'
+            }
             tagTone={ui.ntfy_enabled ? 'ok' : ''}
           >
             <div className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-3 flex-wrap p-3 border border-[var(--border)] bg-[var(--surface-2)]">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-[12.5px] font-bold text-[var(--text)]">通知推送渠道</span>
+                  <span className="text-[11.5px] text-[var(--text-3)]">
+                    选择内核异常、节点熔断及订阅临期/流量超限时的告警投递方式。
+                  </span>
+                </div>
+                <OptionGroup
+                  size="md"
+                  value={ui.notify_channel === 'email' ? 'email' : 'ntfy'}
+                  onChange={v => setUi({ ...ui, notify_channel: v as 'ntfy' | 'email' })}
+                  options={[
+                    { value: 'ntfy', label: 'NTFY 推送' },
+                    { value: 'email', label: '邮件转发' },
+                  ]}
+                />
+              </div>
+
               <PrefRow
                 title="启用通知推送"
                 desc={
                   <>
-                    <div>开启：内核异常、空节点、订阅临期或流量超阈值时推送告警卡片</div>
-                    <div>关闭：不推送 NTFY 通知</div>
+                    <div>开启：内核异常、空节点、订阅临期或流量超阈值时推送告警</div>
+                    <div>关闭：不主动推送告警通知</div>
                   </>
                 }
                 control={
@@ -552,34 +717,157 @@ export function SettingsPage({
                 }
               />
 
+              {ui.notify_channel === 'email' ? (
+                <div className="ef-anim-fade flex flex-col gap-3">
+                  {ui.mail_relay_env_configured && (
+                    <div className="flex items-center gap-2 flex-wrap px-3 py-2 border border-[var(--ok)] bg-[var(--surface-2)]">
+                      <span className="ef-mono text-[11px] font-extrabold text-[var(--ok)]">
+                        RELAY READY // 已接入内网邮件中继
+                      </span>
+                      <span className="text-[11.5px] text-[var(--text-3)]">
+                        已通过环境变量预设邮件中继，填写接收邮箱即可使用。
+                      </span>
+                    </div>
+                  )}
+
+                  <div
+                    className={`grid grid-cols-1 ${ui.mail_relay_env_configured ? '' : 'md:grid-cols-2'} gap-3`}
+                  >
+                    <Field
+                      label="通知接收邮箱"
+                      required
+                      value={ui.mail_to || ''}
+                      onChange={e => setUi({ ...ui, mail_to: e.target.value })}
+                      placeholder="alerts@example.com"
+                      hint="接收告警邮件的目标邮箱地址，多个邮箱可用英文逗号分隔。"
+                    />
+                    {!ui.mail_relay_env_configured && (
+                      <Field
+                        label="中继 / SMTP 地址"
+                        required
+                        value={ui.mail_relay_host || ''}
+                        onChange={e => setUi({ ...ui, mail_relay_host: e.target.value })}
+                        placeholder="postfix-host:587"
+                        hint="格式为 host:port，内网无认证中继通常为 25 或 587 端口。"
+                      />
+                    )}
+                  </div>
+
+                  <div className="border border-[var(--border)] bg-[var(--surface-2)]">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedMail(prev => !prev)}
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--surface-3)]"
+                    >
+                      <span className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">
+                        高级 SMTP 选项
+                      </span>
+                      <span className="ef-mono text-[11px] text-[var(--text-3)]">
+                        {showAdvancedMail ? '▲ 收起' : '▼ 展开'}
+                      </span>
+                    </button>
+
+                    {showAdvancedMail && (
+                      <div className="ef-anim-fade p-3 border-t border-[var(--border)] flex flex-col gap-3">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-[12.5px] font-bold text-[var(--text)]">加密模式</label>
+                          <OptionGroup
+                            value={ui.mail_security || 'none'}
+                            onChange={v =>
+                              setUi({ ...ui, mail_security: v as 'none' | 'starttls' | 'ssl' })
+                            }
+                            options={[
+                              { value: 'none', label: '无加密（内网中继）' },
+                              { value: 'starttls', label: 'STARTTLS' },
+                              { value: 'ssl', label: 'SSL/TLS' },
+                            ]}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {ui.mail_relay_env_configured && (
+                            <Field
+                              label="中继地址覆盖"
+                              optional
+                              value={ui.mail_relay_host || ''}
+                              onChange={e => setUi({ ...ui, mail_relay_host: e.target.value })}
+                              placeholder="postfix-host:587"
+                              hint="留空则使用环境变量预设的内网中继。"
+                            />
+                          )}
+                          <Field
+                            label="自定义发件人"
+                            optional
+                            value={ui.mail_from || ''}
+                            onChange={e => setUi({ ...ui, mail_from: e.target.value })}
+                            placeholder="noreply@example.com"
+                            hint={
+                              ui.mail_from_env_configured
+                                ? '环境变量已预设发件人，留空将沿用默认发件人。'
+                                : '留空则由中继或默认发件人自动补全。'
+                            }
+                          />
+                          <Field
+                            label="SMTP 账号"
+                            optional
+                            value={ui.mail_username || ''}
+                            onChange={e => setUi({ ...ui, mail_username: e.target.value })}
+                            hint="仅在外部 SMTP 服务器要求认证时填写。"
+                          />
+                          <Field
+                            label="SMTP 密码"
+                            optional
+                            passwordToggle
+                            value={ui.mail_password || ''}
+                            onChange={e => setUi({ ...ui, mail_password: e.target.value })}
+                            hint="已配置的密码以 ******** 掩码显示，未改动保存时保留原值；清空保存将移除密码。"
+                          />
+                          <Field
+                            label="主题前缀"
+                            optional
+                            value={ui.mail_subject_prefix || ''}
+                            onChange={e => setUi({ ...ui, mail_subject_prefix: e.target.value })}
+                            placeholder="[PROXY HUB]"
+                            hint="附加在告警邮件标题最前方的标识前缀。"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="ef-anim-fade grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <Field
+                    label="内网直连地址"
+                    value={ui.ntfy_host}
+                    onChange={e => setUi({ ...ui, ntfy_host: e.target.value })}
+                    hint="同网络环境下优先使用的推送服务地址。"
+                  />
+                  <Field
+                    label="公网备用地址"
+                    optional
+                    value={ui.ntfy_base}
+                    onChange={e => setUi({ ...ui, ntfy_base: e.target.value })}
+                    hint="内网不可达时使用的外部回退地址。"
+                  />
+                  <Field
+                    label="推送目标话题"
+                    value={ui.ntfy_topic}
+                    onChange={e => setUi({ ...ui, ntfy_topic: e.target.value })}
+                    hint="不含空格的订阅主题名称。"
+                  />
+                  <Field
+                    label="访问鉴权令牌"
+                    optional
+                    passwordToggle
+                    value={ui.ntfy_token}
+                    onChange={e => setUi({ ...ui, ntfy_token: e.target.value })}
+                    hint="服务端启用访问控制时填写。已配置的令牌以 ******** 掩码显示，未改动保存时保留原值；如需更换请清空后输入新令牌，清空保存将移除鉴权。"
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <Field
-                  label="内网直连地址"
-                  value={ui.ntfy_host}
-                  onChange={e => setUi({ ...ui, ntfy_host: e.target.value })}
-                  hint="同网络环境下优先使用的推送服务地址。"
-                />
-                <Field
-                  label="公网备用地址"
-                  optional
-                  value={ui.ntfy_base}
-                  onChange={e => setUi({ ...ui, ntfy_base: e.target.value })}
-                  hint="内网不可达时使用的外部回退地址。"
-                />
-                <Field
-                  label="推送目标话题"
-                  value={ui.ntfy_topic}
-                  onChange={e => setUi({ ...ui, ntfy_topic: e.target.value })}
-                  hint="不含空格的订阅主题名称。"
-                />
-                <Field
-                  label="访问鉴权令牌"
-                  optional
-                  passwordToggle
-                  value={ui.ntfy_token}
-                  onChange={e => setUi({ ...ui, ntfy_token: e.target.value })}
-                  hint="服务端启用访问控制时填写。已配置的令牌以 ******** 掩码显示，未改动保存时保留原值；如需更换请清空后输入新令牌，清空保存将移除鉴权。"
-                />
                 <Field
                   label="到期预警天数"
                   type="number"
@@ -608,11 +896,17 @@ export function SettingsPage({
                     onClick={() => void handleTestNtfy()}
                     disabled={
                       testingNtfy ||
-                      !ui.ntfy_topic.trim() ||
-                      (!ui.ntfy_host.trim() && !ui.ntfy_base.trim())
+                      (ui.notify_channel === 'email'
+                        ? !ui.mail_to?.trim() ||
+                          (!ui.mail_relay_env_configured && !ui.mail_relay_host?.trim())
+                        : !ui.ntfy_topic.trim() || (!ui.ntfy_host.trim() && !ui.ntfy_base.trim()))
                     }
                   >
-                    {testingNtfy ? '发送中...' : '发送测试通知'}
+                    {testingNtfy
+                      ? '发送中...'
+                      : ui.notify_channel === 'email'
+                        ? '发送测试邮件'
+                        : '发送测试通知'}
                   </Button>
                   <Button variant="accent" onClick={() => void handleSaveSettings()} disabled={savingSettings}>
                     {savingSettings ? '保存中...' : 'APPLY // 保存'}

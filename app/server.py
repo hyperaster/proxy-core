@@ -19,14 +19,35 @@ from app.mihomo_config import BUILTIN_PROXIES, MihomoConfigManager
 from app.mihomo_supervisor import MihomoError, MihomoSupervisor
 from app.store import DataStore
 
-APP_VERSION = "0.3.7"
+APP_VERSION = "0.3.8"
 NTFY_TOKEN_MASK = "********"
 
 _UI_STR_KEYS = (
-    "display_host", "test_url", "ntfy_host", "ntfy_base", "ntfy_token", "ntfy_topic",
+    "display_host",
+    "test_url",
+    "ntfy_host",
+    "ntfy_base",
+    "ntfy_token",
+    "ntfy_topic",
+    "notify_channel",
+    "mail_to",
+    "mail_relay_host",
+    "mail_from",
+    "mail_security",
+    "mail_username",
+    "mail_password",
+    "mail_subject_prefix",
 )
-_UI_BOOL_KEYS = ("auto_reload", "ntfy_enabled")
-_UI_INT_KEYS = ("test_interval", "test_timeout_ms", "expiry_alert_days", "traffic_alert_pct")
+_UI_BOOL_KEYS = ("auto_reload", "ntfy_enabled", "failover_watchdog_enabled")
+_UI_INT_KEYS = (
+    "test_interval",
+    "test_timeout_ms",
+    "expiry_alert_days",
+    "traffic_alert_pct",
+    "failover_probe_interval",
+    "failover_max_fails",
+)
+_UI_READONLY_KEYS = ("mail_relay_env_configured", "mail_from_env_configured", "mail_has_password")
 _CORE_BOOL_KEYS = ("allow_lan", "ipv6", "unified_delay", "tcp_concurrent", "cn_direct")
 _CORE_STR_KEYS = ("bind_address", "mode", "log_level", "default_target")
 _BLOCKED_HOSTS = {
@@ -84,12 +105,20 @@ def _validate_external_url(value: str, label: str, allow_bare_host: bool = False
 
 def _mask_ui_settings(ui: dict[str, Any]) -> dict[str, Any]:
     out = dict(ui)
+    has_mail_pwd = bool(out.get("mail_password"))
     if out.get("ntfy_token"):
         out["ntfy_token"] = NTFY_TOKEN_MASK
+    if has_mail_pwd:
+        out["mail_password"] = NTFY_TOKEN_MASK
+    out["mail_has_password"] = has_mail_pwd
+    out["mail_relay_env_configured"] = bool(os.environ.get("MAIL_RELAY_HOST", "").strip())
+    out["mail_from_env_configured"] = bool(os.environ.get("MAIL_FROM", "").strip())
     return out
 
 
 def _validate_ui_patch(ui_patch: dict[str, Any]) -> None:
+    for ro_key in _UI_READONLY_KEYS:
+        ui_patch.pop(ro_key, None)
     for key in _UI_BOOL_KEYS:
         if key in ui_patch and not isinstance(ui_patch[key], bool):
             raise ValueError(f"{key} 必须为布尔值")
@@ -112,6 +141,7 @@ def _validate_ui_patch(ui_patch: dict[str, Any]) -> None:
             _validate_external_url(str(ui_patch.get(key) or ""), "NTFY 地址", allow_bare_host=True)
     if ui_patch.get("test_url"):
         _validate_external_url(str(ui_patch["test_url"]), "测速地址")
+    ntfy.validate_mail_patch(ui_patch)
 
 
 def _validate_core_patch(core_patch: dict[str, Any]) -> None:
@@ -142,6 +172,7 @@ def _merge_runtime_groups(
     cfg_groups: list[dict[str, Any]],
     runtime_proxies: dict[str, Any],
     provider_nodes_lookup: Optional[dict[str, dict[str, Any]]] = None,
+    watchdog_groups: Optional[dict[str, dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     prov_lookup = provider_nodes_lookup or {}
     out: list[dict[str, Any]] = []
@@ -178,6 +209,15 @@ def _merge_runtime_groups(
         item = dict(g)
         item["now"] = now_node
         item["runtime_nodes"] = rt_nodes
+        if watchdog_groups is not None:
+            wd = watchdog_groups.get(g["name"])
+            item["watchdog"] = dict(wd) if isinstance(wd, dict) else {
+                "fail_streak": 0,
+                "switch_count": 0,
+                "last_switch_at": "",
+                "last_switch_from": "",
+                "last_switch_to": "",
+            }
         out.append(item)
     return out
 
@@ -315,7 +355,8 @@ def _enrich_group_for_response(
         prov_lookup = _build_provider_nodes_lookup(supervisor)
     except MihomoError:
         pass
-    return _merge_runtime_groups([group], rt_proxies, prov_lookup)[0]
+    wd_groups = supervisor.get_watchdog_status().get("groups", {})
+    return _merge_runtime_groups([group], rt_proxies, prov_lookup, watchdog_groups=wd_groups)[0]
 
 
 def _enrich_provider_for_response(
@@ -419,12 +460,14 @@ def create_server(
             exact = {
                 "/api/overview": "GET",
                 "/api/groups": "GET, POST",
+                "/api/groups/migrate-fallback": "POST",
                 "/api/nodes/delay": "POST",
                 "/api/providers": "GET, POST",
                 "/api/traffic": "GET",
                 "/api/logs": "GET, DELETE",
                 "/api/settings": "GET, PUT",
                 "/api/settings/test-ntfy": "POST",
+                "/api/settings/test-notify": "POST",
                 "/api/core/restart": "POST",
             }
             if path in exact:
@@ -754,7 +797,13 @@ def create_server(
                         if ver is not None
                         else {}
                     )
-                    groups = _merge_runtime_groups(cfg_groups, rt_proxies, prov_lookup)
+                    wd_status = supervisor.get_watchdog_status()
+                    groups = _merge_runtime_groups(
+                        cfg_groups,
+                        rt_proxies,
+                        prov_lookup,
+                        watchdog_groups=wd_status.get("groups", {}),
+                    )
                     providers, nodes = _collect_all_nodes(cfg_mgr, supervisor, raw_providers)
                     listeners = cfg_mgr.list_listeners()
                     self._send_json(200, {
@@ -783,16 +832,43 @@ def create_server(
                         prov_lookup = _build_provider_nodes_lookup(supervisor)
                     except MihomoError:
                         pass
-                    self._send_json(200, {"groups": _merge_runtime_groups(cfg_mgr.list_groups(), rt_proxies, prov_lookup)})
+                    wd_groups = supervisor.get_watchdog_status().get("groups", {})
+                    self._send_json(200, {
+                        "groups": _merge_runtime_groups(
+                            cfg_mgr.list_groups(),
+                            rt_proxies,
+                            prov_lookup,
+                            watchdog_groups=wd_groups,
+                        )
+                    })
+                    return
+
+                if path == "/api/groups/migrate-fallback" and method == "POST":
+                    st_cfg = store.get_settings()
+                    with reload_lock:
+                        with cfg_mgr._lock:
+                            prev_raw = cfg_mgr.read_raw()
+                            res = cfg_mgr.migrate_fallback_groups(
+                                default_timeout_ms=int(st_cfg.get("test_timeout_ms") or 3000)
+                            )
+                        reload_res = (
+                            self._try_reload(prev_raw=prev_raw)
+                            if res.get("changed")
+                            else {"reloaded": False}
+                        )
+                    self._send_json(200, {**res, "reload": reload_res})
                     return
 
                 if path == "/api/groups" and method == "POST":
                     body = self._read_json()
                     st_cfg = store.get_settings()
+                    req_type = str(body.get("type") or "").strip()
                     if not body.get("url"):
                         body["url"] = st_cfg.get("test_url", "https://www.gstatic.com/generate_204")
-                    if not body.get("interval"):
+                    if not body.get("interval") and req_type not in ("url-test", "fallback"):
                         body["interval"] = st_cfg.get("test_interval", 300)
+                    if body.get("timeout") is None and req_type in ("url-test", "fallback"):
+                        body["timeout"] = min(15000, max(500, int(st_cfg.get("test_timeout_ms") or 3000)))
                     _validate_external_url(str(body.get("url") or ""), "测速地址")
                     p_map = supervisor.get_provider_node_map()
                     with reload_lock:
@@ -814,10 +890,13 @@ def create_server(
                         if method == "PUT":
                             body = self._read_json()
                             st_cfg = store.get_settings()
+                            req_type = str(body.get("type") or "").strip()
                             if not body.get("url"):
                                 body["url"] = st_cfg.get("test_url", "https://www.gstatic.com/generate_204")
-                            if not body.get("interval"):
+                            if not body.get("interval") and req_type not in ("url-test", "fallback"):
                                 body["interval"] = st_cfg.get("test_interval", 300)
+                            if body.get("timeout") is None and req_type in ("url-test", "fallback"):
+                                body["timeout"] = min(15000, max(500, int(st_cfg.get("test_timeout_ms") or 3000)))
                             _validate_external_url(str(body.get("url") or ""), "测速地址")
                             p_map = supervisor.get_provider_node_map()
                             with reload_lock:
@@ -891,6 +970,16 @@ def create_server(
                 if path == "/api/providers" and method == "POST":
                     body = self._read_json()
                     _validate_provider_urls(body)
+                    st_cfg = store.get_settings()
+                    hc_in = body.get("health_check")
+                    if hc_in is None:
+                        body["health_check"] = {
+                            "timeout": min(15000, max(500, int(st_cfg.get("test_timeout_ms") or 3000))),
+                        }
+                    elif isinstance(hc_in, dict) and hc_in.get("timeout") is None:
+                        hc_copy = dict(hc_in)
+                        hc_copy["timeout"] = min(15000, max(500, int(st_cfg.get("test_timeout_ms") or 3000)))
+                        body["health_check"] = hc_copy
                     with reload_lock:
                         with cfg_mgr._lock:
                             prev_raw = cfg_mgr.read_raw()
@@ -910,6 +999,16 @@ def create_server(
                         if method == "PUT":
                             body = self._read_json()
                             _validate_provider_urls(body)
+                            st_cfg = store.get_settings()
+                            hc_in = body.get("health_check")
+                            if hc_in is None:
+                                body["health_check"] = {
+                                    "timeout": min(15000, max(500, int(st_cfg.get("test_timeout_ms") or 3000))),
+                                }
+                            elif isinstance(hc_in, dict) and hc_in.get("timeout") is None:
+                                hc_copy = dict(hc_in)
+                                hc_copy["timeout"] = min(15000, max(500, int(st_cfg.get("test_timeout_ms") or 3000)))
+                                body["health_check"] = hc_copy
                             with reload_lock:
                                 with cfg_mgr._lock:
                                     prev_raw = cfg_mgr.read_raw()
@@ -1000,21 +1099,19 @@ def create_server(
                     })
                     return
 
-                if path == "/api/settings/test-ntfy" and method == "POST":
+                if path in ("/api/settings/test-ntfy", "/api/settings/test-notify") and method == "POST":
                     body = self._read_json()
-                    overrides = {}
+                    overrides: dict[str, Any] = {}
                     for key, val in body.items():
-                        if not key.startswith("ntfy_"):
+                        if key in _UI_READONLY_KEYS:
                             continue
-                        if key == "ntfy_token" and val == NTFY_TOKEN_MASK:
+                        if not (key == "notify_channel" or key.startswith("ntfy_") or key.startswith("mail_")):
+                            continue
+                        if key in ("ntfy_token", "mail_password") and val == NTFY_TOKEN_MASK:
                             continue
                         overrides[key] = val
                     cfg = {**store.get_settings(), **overrides}
-                    for key in ("ntfy_host", "ntfy_base"):
-                        _validate_external_url(
-                            str(cfg.get(key) or ""), "NTFY 地址", allow_bare_host=True
-                        )
-                    ntfy.validate_topic(str(cfg.get("ntfy_topic") or ""))
+                    _validate_ui_patch({k: v for k, v in cfg.items() if k in _UI_STR_KEYS or k in _UI_BOOL_KEYS or k in _UI_INT_KEYS})
                     ok, msg = ntfy.send_test(cfg)
                     if not ok:
                         self._send_json(400, {"ok": False, "error": msg})
@@ -1033,6 +1130,8 @@ def create_server(
                     if ui_patch is not None:
                         if ui_patch.get("ntfy_token") == NTFY_TOKEN_MASK:
                             ui_patch.pop("ntfy_token", None)
+                        if ui_patch.get("mail_password") == NTFY_TOKEN_MASK:
+                            ui_patch.pop("mail_password", None)
                         _validate_ui_patch(ui_patch)
                     core_patch = body.get("core") if isinstance(body.get("core"), dict) else None
                     if core_patch is not None:
@@ -1046,6 +1145,9 @@ def create_server(
                     next_test_interval: Optional[int] = None
                     if ui_patch is not None and "test_interval" in ui_patch and ui_patch["test_interval"] is not None:
                         next_test_interval = int(ui_patch["test_interval"])
+                    next_test_timeout_ms: Optional[int] = None
+                    if ui_patch is not None and "test_timeout_ms" in ui_patch and ui_patch["test_timeout_ms"] is not None:
+                        next_test_timeout_ms = int(ui_patch["test_timeout_ms"])
                     next_auto_reload = (
                         ui_patch["auto_reload"]
                         if ui_patch is not None and "auto_reload" in ui_patch
@@ -1058,6 +1160,7 @@ def create_server(
                                 core_patch=core_patch,
                                 test_url=next_test_url,
                                 test_interval=next_test_interval,
+                                test_timeout_ms=next_test_timeout_ms,
                             )
                         reload_res: dict[str, Any] = (
                             self._try_reload(prev_raw=prev_raw, auto_reload_override=next_auto_reload)

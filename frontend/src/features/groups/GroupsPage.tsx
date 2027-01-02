@@ -25,8 +25,8 @@ type NodeSortMode = 'default' | 'name_asc' | 'name_desc' | 'delay_asc' | 'delay_
 
 const STRATEGY_LABELS: Record<string, string> = {
   select: '手动选择',
-  'url-test': '自动测速',
-  fallback: '故障转移',
+  'url-test': '智能优选',
+  fallback: '故障转移（可升级）',
   'load-balance': '负载均衡',
 };
 
@@ -103,6 +103,7 @@ export function GroupsPage({
     });
   };
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
+  const [migratingFallback, setMigratingFallback] = useState(false);
   const [localDelays, setLocalDelays] = useState<Record<string, number>>({});
   const [switchingGroups, setSwitchingGroups] = useState<Record<string, string>>({});
   const switchingRef = useRef<Record<string, string>>({});
@@ -324,6 +325,27 @@ export function GroupsPage({
     }
   };
 
+  const handleMigrateFallback = async () => {
+    if (migratingFallback) return;
+    setMigratingFallback(true);
+    try {
+      const res = await proxyApi.migrateFallbackGroups();
+      const count = res.migrated?.length ?? 0;
+      const baseMsg =
+        count > 0
+          ? `已将 ${count} 个故障转移组升级为智能优选`
+          : '未发现需要升级的故障转移组';
+      toast(reloadNotice(res.reload, baseMsg));
+      await onRefresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMigratingFallback(false);
+    }
+  };
+
+  const hasLegacyFallback = groups.some(g => Boolean(g.legacy_fallback) || g.type === 'fallback');
+
   const restarts = proc?.restarts ?? 0;
   const initialLoading = loading && !overview;
 
@@ -427,6 +449,16 @@ export function GroupsPage({
             >
               重置筛选
             </Button>
+            {hasLegacyFallback && (
+              <Button
+                size="sm"
+                variant="accent"
+                disabled={migratingFallback}
+                onClick={() => void handleMigrateFallback()}
+              >
+                {migratingFallback ? '升级中...' : '升级为智能优选'}
+              </Button>
+            )}
           </div>
         )}
 
@@ -518,6 +550,34 @@ export function GroupsPage({
                           {g.selection_mode === 'manual' ? '精确勾选' : '正则筛选'} ·{' '}
                           {rawNodes.length || g.selected_nodes.length} 节点
                         </span>
+                        {(g.legacy_fallback || g.type === 'fallback') && (
+                          <button
+                            type="button"
+                            disabled={migratingFallback}
+                            onClick={() => void handleMigrateFallback()}
+                            className="ef-pressable ef-tag warn cursor-pointer hover:border-[var(--accent-ui)]"
+                            title="点击一键升级为智能优选（测速+秒级故障转移）"
+                          >
+                            {migratingFallback ? '升级中...' : '升级为智能优选'}
+                          </button>
+                        )}
+                        {g.type === 'url-test' && g.watchdog && g.watchdog.switch_count > 0 && (
+                          <span
+                            className="ef-tag ok"
+                            title={
+                              g.watchdog.last_switch_from || g.watchdog.last_switch_to
+                                ? `最近切换：${g.watchdog.last_switch_from || '—'} → ${g.watchdog.last_switch_to || '—'} @ ${g.watchdog.last_switch_at || '—'}`
+                                : `自动切换 ${g.watchdog.switch_count} 次`
+                            }
+                          >
+                            自动切换 {g.watchdog.switch_count} 次
+                          </span>
+                        )}
+                        {g.type === 'url-test' && g.watchdog && g.watchdog.fail_streak > 0 && (
+                          <span className="ef-tag warn">
+                            探测异常 {g.watchdog.fail_streak}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] flex items-center gap-2 flex-wrap">
                         <span>GRP-{String(idx + 1).padStart(2, '0')} // ACTIVE</span>

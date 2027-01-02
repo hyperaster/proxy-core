@@ -45,6 +45,20 @@ export interface UiSettings {
   ntfy_topic: string;
   expiry_alert_days: number;
   traffic_alert_pct: number;
+  failover_watchdog_enabled?: boolean;
+  failover_probe_interval?: number;
+  failover_max_fails?: number;
+  notify_channel?: 'ntfy' | 'email';
+  mail_to?: string;
+  mail_relay_host?: string;
+  mail_from?: string;
+  mail_security?: 'none' | 'starttls' | 'ssl';
+  mail_username?: string;
+  mail_password?: string;
+  mail_subject_prefix?: string;
+  mail_relay_env_configured?: boolean;
+  mail_from_env_configured?: boolean;
+  mail_has_password?: boolean;
 }
 
 export interface ListenerAuthUser {
@@ -69,6 +83,14 @@ export interface RuntimeNode {
   delay: number | null;
 }
 
+export interface ProxyGroupWatchdog {
+  fail_streak: number;
+  switch_count: number;
+  last_switch_at: string;
+  last_switch_from: string;
+  last_switch_to: string;
+}
+
 export interface ProxyGroupItem {
   name: string;
   type: 'select' | 'url-test' | 'fallback' | 'load-balance';
@@ -81,6 +103,11 @@ export interface ProxyGroupItem {
   url: string;
   interval: number;
   tolerance: number;
+  timeout?: number;
+  max_failed_times?: number;
+  lazy?: boolean;
+  legacy_fallback?: boolean;
+  watchdog?: ProxyGroupWatchdog;
   strategy: string;
   cn_direct: boolean;
   listeners: ListenerItem[];

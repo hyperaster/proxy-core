@@ -99,6 +99,10 @@ export const proxyApi = {
     req<{ group: string; delays: Record<string, number> }>(`/api/groups/${encodeURIComponent(groupName)}/delay`, {
       method: 'POST',
     }),
+  migrateFallbackGroups: () =>
+    req<{ changed?: boolean; migrated?: string[]; reload: ReloadResult }>('/api/groups/migrate-fallback', {
+      method: 'POST',
+    }),
   testNodeDelay: (nodeName: string) =>
     req<{ name: string; delay: number | null; timeout?: boolean }>('/api/nodes/delay', {
       method: 'POST',

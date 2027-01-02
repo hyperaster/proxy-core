@@ -107,7 +107,8 @@ export function GroupComposerModal({
   const { toast } = useToast();
 
   const [name, setName] = useState('');
-  const [groupType, setGroupType] = useState<'select' | 'url-test' | 'fallback' | 'load-balance'>('select');
+  const [groupType, setGroupType] = useState<'select' | 'url-test' | 'load-balance'>('select');
+  const [wasLegacyFallback, setWasLegacyFallback] = useState(false);
   const [selectionMode, setSelectionMode] = useState<'manual' | 'filter'>('manual');
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
   const [filterProxies, setFilterProxies] = useState<string[]>([]);
@@ -115,6 +116,8 @@ export function GroupComposerModal({
   const [filterExpr, setFilterExpr] = useState('');
   const [excludeExpr, setExcludeExpr] = useState('');
   const [tolerance, setTolerance] = useState('50');
+  const [timeoutMs, setTimeoutMs] = useState('3000');
+  const [maxFailedTimes, setMaxFailedTimes] = useState('2');
   const [strategy, setStrategy] = useState('consistent-hashing');
   const [cnDirect, setCnDirect] = useState(false);
   const [listeners, setListeners] = useState<ListenerDraft[]>([]);
@@ -172,8 +175,10 @@ export function GroupComposerModal({
     setNodeSearch('');
     setProviderFilter('ALL');
     if (curEdit) {
+      const isLegacy = curEdit.type === 'fallback';
       setName(curEdit.name);
-      setGroupType(curEdit.type);
+      setWasLegacyFallback(isLegacy);
+      setGroupType(curEdit.type === 'fallback' ? 'url-test' : curEdit.type);
       setSelectionMode(curEdit.selection_mode);
       setSelectedNodes(curEdit.selected_nodes || []);
       setFilterProxies(curEdit.proxies || []);
@@ -181,6 +186,8 @@ export function GroupComposerModal({
       setFilterExpr(curEdit.selection_mode === 'filter' ? curEdit.filter || '' : '');
       setExcludeExpr(curEdit.exclude_filter || '');
       setTolerance(String(curEdit.tolerance ?? 50));
+      setTimeoutMs(String(curEdit.timeout ?? 3000));
+      setMaxFailedTimes(String(curEdit.max_failed_times ?? 2));
       setStrategy(curEdit.strategy || 'consistent-hashing');
       setCnDirect(Boolean(curEdit.cn_direct));
       setListeners(
@@ -205,6 +212,7 @@ export function GroupComposerModal({
       );
     } else {
       setName('');
+      setWasLegacyFallback(false);
       setGroupType('select');
       setSelectionMode('manual');
       setSelectedNodes(curSeed && curSeed.length > 0 ? [...curSeed] : []);
@@ -213,6 +221,8 @@ export function GroupComposerModal({
       setFilterExpr('');
       setExcludeExpr('');
       setTolerance('50');
+      setTimeoutMs('3000');
+      setMaxFailedTimes('2');
       setStrategy('consistent-hashing');
       setCnDirect(false);
       setListeners([]);
@@ -419,6 +429,14 @@ export function GroupComposerModal({
 
     const toleranceNum = tolerance.trim() === '' ? 50 : Number(tolerance);
     const parsedTolerance = Number.isFinite(toleranceNum) ? Math.max(0, Math.floor(toleranceNum)) : 50;
+    const timeoutNum = timeoutMs.trim() === '' ? 3000 : Number(timeoutMs);
+    const parsedTimeout = Number.isFinite(timeoutNum)
+      ? Math.min(15000, Math.max(500, Math.floor(timeoutNum)))
+      : 3000;
+    const maxFailedNum = maxFailedTimes.trim() === '' ? 2 : Number(maxFailedTimes);
+    const parsedMaxFailed = Number.isFinite(maxFailedNum)
+      ? Math.min(10, Math.max(1, Math.floor(maxFailedNum)))
+      : 2;
 
     setSaving(true);
     let saved = false;
@@ -435,6 +453,8 @@ export function GroupComposerModal({
         url: globalTestUrl || 'https://www.gstatic.com/generate_204',
         interval: globalTestInterval || 300,
         tolerance: parsedTolerance,
+        timeout: groupType === 'url-test' ? parsedTimeout : undefined,
+        max_failed_times: groupType === 'url-test' ? parsedMaxFailed : undefined,
         strategy: groupType === 'load-balance' ? strategy : undefined,
         cn_direct: cnDirect,
         listeners: compiledListeners,
@@ -510,13 +530,23 @@ export function GroupComposerModal({
               onChange={v => setGroupType(v as typeof groupType)}
               options={[
                 { value: 'select', label: '手动选择' },
-                { value: 'url-test', label: '自动测速' },
-                { value: 'fallback', label: '故障转移' },
+                { value: 'url-test', label: '智能优选' },
                 { value: 'load-balance', label: '负载均衡' },
               ]}
             />
+            {groupType === 'url-test' && (
+              <span className="text-[11.5px] text-[var(--text-3)]">
+                自动测速选最快节点 + 超时/故障自动秒切
+              </span>
+            )}
           </div>
         </div>
+
+        {wasLegacyFallback && (
+          <div className="ef-anim-fade px-3 py-2 border border-[var(--accent-ui)] bg-[var(--accent-dim)] text-[12px] text-[var(--text)]">
+            旧版故障转移组将在保存后自动升级为增强版智能优选（测速+秒级故障转移）
+          </div>
+        )}
 
         <div className="flex flex-col gap-1.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -540,13 +570,27 @@ export function GroupComposerModal({
         {(groupType === 'url-test' || groupType === 'load-balance') && (
           <div className="ef-anim-fade flex flex-col gap-2.5 p-3 border border-[var(--border)] bg-[var(--surface-2)]">
             {groupType === 'url-test' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <Field
-                  label="测速容差"
+                  label="测速容差 (ms)"
                   type="number"
                   value={tolerance}
                   onChange={e => setTolerance(e.target.value)}
-                  hint="单位为毫秒，延迟差值低于容差时保持当前节点。"
+                  hint="延迟差值低于容差时保持当前节点。"
+                />
+                <Field
+                  label="探测超时 (ms)"
+                  type="number"
+                  value={timeoutMs}
+                  onChange={e => setTimeoutMs(e.target.value)}
+                  hint="单次健康探测超时时间，默认 3000。"
+                />
+                <Field
+                  label="连续失败熔断次数"
+                  type="number"
+                  value={maxFailedTimes}
+                  onChange={e => setMaxFailedTimes(e.target.value)}
+                  hint="连续超时达到该次数立即切走，默认 2。"
                 />
               </div>
             )}
